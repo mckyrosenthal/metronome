@@ -1,0 +1,6 @@
+# macOS Finder metadata
+.DS_Store
+
+# Keep personal setlist backups out of the public repository
+stage-metronome-backup-*.json
+*.csv

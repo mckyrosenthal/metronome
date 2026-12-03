@@ -7,6 +7,13 @@
   padding: 0;
 }
 
+html,
+body {
+  width: 100%;
+  max-width: 100%;
+  overflow-x: hidden;
+}
+
 body {
   background-color: var(--bg-page);
   color: var(--text-primary);
@@ -23,23 +30,127 @@ body {
 .app-shell {
   width: 100%;
   max-width: 540px;
-  padding: calc(20px + env(safe-area-inset-top)) 20px calc(36px + env(safe-area-inset-bottom));
+  padding: calc(18px + env(safe-area-inset-top)) 14px calc(28px + env(safe-area-inset-bottom));
   display: flex;
   flex-direction: column;
-  gap: 20px;
+  gap: 16px;
 }
 
 .workspace-grid {
+  width: 100%;
   display: grid;
-  grid-template-columns: 1fr;
-  gap: 22px;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 20px;
   align-items: start;
+}
+
+.metronome-column,
+.setlist-panel {
+  min-width: 0;
+  width: 100%;
 }
 
 .metronome-column {
   display: flex;
   flex-direction: column;
-  gap: 20px;
+  gap: 16px;
+}
+
+/* Phone-only Metronome | Setlist tab bar (hidden on iPad/Mac >= 900px) */
+.header-controls {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+
+.mobile-tabs {
+  width: 100%;
+  display: flex;
+  background-color: var(--switcher-bg);
+  border: 1px solid var(--border-subtle);
+  border-radius: 12px;
+  padding: 4px;
+  gap: 4px;
+}
+
+.mobile-tab-btn {
+  flex: 1;
+  min-height: 40px;
+  background: transparent;
+  border: none;
+  border-radius: 9px;
+  color: var(--text-muted);
+  font-family: inherit;
+  font-size: 0.9rem;
+  font-weight: 700;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.mobile-tab-btn.is-active {
+  background-color: var(--switcher-active-bg);
+  color: var(--switcher-active-text);
+}
+
+.mobile-tab-count {
+  font-variant-numeric: tabular-nums;
+  opacity: 0.85;
+}
+
+@media (max-width: 899px) {
+  body[data-mobile-tab="metronome"] .setlist-panel {
+    display: none;
+  }
+
+  body[data-mobile-tab="setlist"] .metronome-column {
+    display: none;
+  }
+}
+
+/* Compact phone polish so everything centers cleanly inside 390px screens */
+@media (max-width: 520px) {
+  .app-header h1 {
+    font-size: 0.78rem;
+  }
+
+  .tempo-section {
+    padding: 20px 14px 18px;
+    gap: 14px;
+  }
+
+  .bpm-input {
+    font-size: 4.5rem;
+  }
+
+  .beats-hint,
+  .bpm-hint {
+    display: none;
+  }
+
+  .beat-row.beats-6 {
+    gap: 6px;
+  }
+
+  .beat-row.beats-6 .beat-state-label {
+    display: none;
+  }
+
+  .rhythm-label {
+    width: 44px;
+    font-size: 0.68rem;
+  }
+
+  .pill-btn {
+    font-size: 0.76rem;
+    padding: 0 4px;
+  }
+
+  .setlist-panel {
+    padding: 16px 14px;
+  }
 }
 
 /* Wide-screen 2-column stage layout for MacBook Air and 13" iPad Air */
@@ -50,12 +161,27 @@ body {
 
   .app-shell {
     max-width: 1080px;
-    padding: 24px 28px 32px;
+    padding: calc(24px + env(safe-area-inset-top)) 28px calc(32px + env(safe-area-inset-bottom));
+    gap: 22px;
+  }
+
+  .mobile-tabs {
+    display: none;
   }
 
   .workspace-grid {
-    grid-template-columns: 1.05fr 0.95fr;
+    grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr);
     gap: 28px;
+    align-items: stretch;
+  }
+
+  .setlist-panel {
+    height: 100%;
+  }
+
+  .song-list {
+    flex: 1;
+    max-height: 540px;
   }
 }
 
@@ -263,6 +389,7 @@ body {
   color: var(--text-muted);
   font-variant-numeric: tabular-nums;
   padding: 0 2px;
+  margin-top: 10px;
 }
 
 /* --- Coarse (-5/+5) vs Fine (-1/+1) Step Buttons --- */

@@ -121,6 +121,8 @@ const stepButtons = document.querySelectorAll('.step-btn');
 const meterButtons = document.querySelectorAll('.meter-btn');
 const subdivButtons = document.querySelectorAll('.subdiv-btn');
 const themeButtons = document.querySelectorAll('.theme-btn');
+const mobileTabButtons = document.querySelectorAll('.mobile-tab-btn');
+const mobileSetlistCountEl = document.getElementById('mobile-setlist-count');
 let beatPads = []; // Dynamically populated by renderBeatPads() whenever meter changes
 
 const btToggleBtn = document.getElementById('bt-toggle-btn');
@@ -618,6 +620,21 @@ themeButtons.forEach((button) => {
   button.addEventListener('click', () => setTheme(button.dataset.themeChoice));
 });
 
+// --- Phone-Only Tab Switcher (Metronome | Setlist) ---
+
+function setMobileTab(tabName) {
+  document.body.dataset.mobileTab = tabName;
+  mobileTabButtons.forEach((btn) => {
+    const isActive = btn.dataset.mobileTabChoice === tabName;
+    btn.classList.toggle('is-active', isActive);
+    btn.setAttribute('aria-selected', String(isActive));
+  });
+}
+
+mobileTabButtons.forEach((btn) => {
+  btn.addEventListener('click', () => setMobileTab(btn.dataset.mobileTabChoice));
+});
+
 // --- Transport & Keyboard Shortcuts ---
 
 playStopBtn.addEventListener('click', () => {
@@ -996,6 +1013,10 @@ function renderAllSetlistUI() {
   renderSetlistSelect();
   renderSongList();
   renderNowPlaying();
+  const active = getActiveSetlist();
+  if (mobileSetlistCountEl) {
+    mobileSetlistCountEl.textContent = `(${active ? active.songs.length : 0})`;
+  }
 }
 
 function moveSong(index, delta) {

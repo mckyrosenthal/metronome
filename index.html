@@ -13,14 +13,25 @@
   <link rel="apple-touch-icon" href="icon.svg">
   <link rel="stylesheet" href="style.css">
 </head>
-<body data-theme="hardware">
+<body data-theme="hardware" data-mobile-tab="metronome">
   <div class="app-shell">
     <header class="app-header">
       <h1>Stage Metronome</h1>
-      <div class="theme-switcher" role="group" aria-label="Visual Style">
-        <button type="button" class="theme-btn is-active" data-theme-choice="hardware">Hardware</button>
-        <button type="button" class="theme-btn" data-theme-choice="neon">Stage Neon</button>
-        <button type="button" class="theme-btn" data-theme-choice="minimal">Minimal Pro</button>
+      <div class="header-controls">
+        <div class="theme-switcher" role="group" aria-label="Visual Style">
+          <button type="button" class="theme-btn is-active" data-theme-choice="hardware">Hardware</button>
+          <button type="button" class="theme-btn" data-theme-choice="neon">Stage Neon</button>
+          <button type="button" class="theme-btn" data-theme-choice="minimal">Minimal Pro</button>
+        </div>
+
+        <nav class="mobile-tabs" role="tablist" aria-label="View Switcher">
+          <button type="button" class="mobile-tab-btn is-active" data-mobile-tab-choice="metronome" role="tab" aria-selected="true">
+            Metronome
+          </button>
+          <button type="button" class="mobile-tab-btn" data-mobile-tab-choice="setlist" role="tab" aria-selected="false">
+            Setlist <span id="mobile-setlist-count" class="mobile-tab-count">(0)</span>
+          </button>
+        </nav>
       </div>
     </header>
 
