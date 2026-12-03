@@ -258,9 +258,32 @@
         <!-- Song List -->
         <ul id="song-list" class="song-list"></ul>
 
-        <!-- Backup & Restore Footer -->
+        <!-- Backup & Google Sheet Sync Footer -->
         <div class="backup-footer">
-          <span class="backup-label">Backups (iCloud / Drive)</span>
+          <div class="sheet-sync-block">
+            <div class="sheet-sync-header">
+              <span class="backup-label">Google Sheet Sync</span>
+              <button type="button" id="sheet-url-toggle-btn" class="link-btn">Set URL</button>
+            </div>
+
+            <div id="sheet-url-row" class="sheet-url-row" hidden>
+              <input
+                type="url"
+                id="sheet-url-input"
+                class="text-input sheet-url-input"
+                placeholder="Paste Published Google Sheet CSV link"
+              >
+              <button type="button" id="sheet-save-sync-btn" class="primary-small-btn sheet-save-btn">
+                Save &amp; Sync
+              </button>
+            </div>
+
+            <button type="button" id="sheet-sync-btn" class="small-action-btn sheet-sync-btn" hidden>
+              &#8635; Sync from Google Sheet
+            </button>
+          </div>
+
+          <span class="backup-label">Local Backups (iCloud / Drive)</span>
           <div class="backup-actions">
             <button type="button" id="export-json-btn" class="small-action-btn">Export JSON</button>
             <button type="button" id="export-csv-btn" class="small-action-btn">Export CSV</button>
@@ -268,7 +291,7 @@
             <input
               type="file"
               id="import-file-input"
-              accept=".json,.csv,application/json,text/csv"
+              accept=".json,.csv,text/csv,text/plain,application/json"
               hidden
             >
           </div>

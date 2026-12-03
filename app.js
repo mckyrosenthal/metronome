@@ -164,12 +164,19 @@ const importFileBtn = document.getElementById('import-file-btn');
 const importFileInputEl = document.getElementById('import-file-input');
 const backupStatusEl = document.getElementById('backup-status');
 
+const sheetUrlToggleBtn = document.getElementById('sheet-url-toggle-btn');
+const sheetUrlRowEl = document.getElementById('sheet-url-row');
+const sheetUrlInputEl = document.getElementById('sheet-url-input');
+const sheetSaveSyncBtn = document.getElementById('sheet-save-sync-btn');
+const sheetSyncBtn = document.getElementById('sheet-sync-btn');
+
 // --- Setlist & Preferences State ---
 let setlists = [];
 let activeSetlistId = null;
 let activeSongId = null;
 let editingSongId = null;
 let currentTheme = 'hardware';
+let sheetCsvUrl = '';
 
 // --- Audio Engine ---
 
@@ -845,6 +852,7 @@ function saveStateToStorage() {
       theme: currentTheme,
       btOffsetMs: Math.round(visualOffsetSec * 1000),
       btKeepAlive: keepAliveEnabled,
+      sheetCsvUrl,
     },
     activeSetlistId,
     activeSongId,
@@ -885,6 +893,9 @@ function loadStateFromStorage() {
       }
       keepAliveEnabled = Boolean(loaded.preferences.btKeepAlive);
       btKeepAliveToggleEl.checked = keepAliveEnabled;
+      if (typeof loaded.preferences.sheetCsvUrl === 'string') {
+        sheetCsvUrl = loaded.preferences.sheetCsvUrl.trim();
+      }
     }
   } else {
     setlists = createDefaultSetlists();
@@ -1315,7 +1326,8 @@ importFileInputEl.addEventListener('change', (event) => {
       if (lowerName.endsWith('.json') || content.trim().startsWith('{') || content.trim().startsWith('[')) {
         importJsonBackup(content);
       } else {
-        importCsvBackup(content, file.name);
+        const { totalSongs, listCount } = importCsvBackup(content, file.name, false);
+        setBackupStatus(`Imported ${totalSongs} song(s) into ${listCount} setlist(s).`);
       }
     } catch (err) {
       setBackupStatus(`Import failed: ${err.message}`);
@@ -1349,7 +1361,7 @@ function importJsonBackup(text) {
   setBackupStatus(`Imported ${incomingLists.length} setlist(s) (${addedSongs} songs).`);
 }
 
-function importCsvBackup(text, filename) {
+function importCsvBackup(text, filename, replaceMatchingSetlists = false) {
   const rows = parseCsvRows(text);
   if (rows.length < 2) {
     throw new Error('CSV needs a header row and at least one song.');
@@ -1394,20 +1406,111 @@ function importCsvBackup(text, filename) {
   }
 
   let totalSongs = 0;
+  let lastTouchedId = activeSetlistId;
+
   grouped.forEach((songs, name) => {
     totalSongs += songs.length;
-    setlists.push({ id: generateId('set'), name, songs });
+    const existing = replaceMatchingSetlists
+      ? setlists.find((s) => s.name.toLowerCase() === name.toLowerCase())
+      : null;
+
+    if (existing) {
+      existing.songs = songs;
+      lastTouchedId = existing.id;
+    } else {
+      const created = { id: generateId('set'), name, songs };
+      setlists.push(created);
+      lastTouchedId = created.id;
+    }
   });
 
-  activeSetlistId = setlists[setlists.length - 1].id;
+  activeSetlistId = lastTouchedId;
   activeSongId = null;
   saveStateToStorage();
   renderAllSetlistUI();
-  setBackupStatus(`Imported ${totalSongs} song(s) into ${grouped.size} setlist(s).`);
+  return { totalSongs, listCount: grouped.size };
 }
+
+// --- Google Sheet Live Sync (Published CSV URL) ---
+
+function updateSheetSyncUI() {
+  const hasUrl = Boolean(sheetCsvUrl);
+  sheetSyncBtn.hidden = !hasUrl;
+  sheetUrlToggleBtn.textContent = hasUrl ? 'Edit URL' : 'Set URL';
+  if (hasUrl) {
+    sheetUrlInputEl.value = sheetCsvUrl;
+  }
+}
+
+async function syncFromGoogleSheet() {
+  if (!sheetCsvUrl) {
+    setBackupStatus('Paste a Published Google Sheet CSV URL first.');
+    return;
+  }
+
+  if (sheetCsvUrl.includes('/edit') && !sheetCsvUrl.includes('output=csv')) {
+    setBackupStatus('Use File → Share → Publish to web → CSV in Google Sheets for the CSV link.');
+    return;
+  }
+
+  sheetSyncBtn.disabled = true;
+  sheetSaveSyncBtn.disabled = true;
+  setBackupStatus('Syncing from Google Sheet...');
+
+  try {
+    const sep = sheetCsvUrl.includes('?') ? '&' : '?';
+    const response = await fetch(`${sheetCsvUrl}${sep}_t=${Date.now()}`, { cache: 'no-store' });
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status} — check that the sheet is published as CSV.`);
+    }
+
+    const csvText = await response.text();
+    if (csvText.trim().startsWith('<!DOCTYPE') || csvText.trim().startsWith('<html')) {
+      throw new Error('Link returned a webpage instead of CSV. Pick "Comma-separated values (.csv)" when publishing.');
+    }
+
+    const { totalSongs, listCount } = importCsvBackup(csvText, 'Google Sheet Setlist', true);
+    const timeStr = new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+    setBackupStatus(`Synced ${totalSongs} song(s) across ${listCount} setlist(s) at ${timeStr}.`);
+    sheetUrlRowEl.hidden = true;
+    updateSheetSyncUI();
+  } catch (err) {
+    setBackupStatus(`Sync failed: ${err.message}`);
+  } finally {
+    sheetSyncBtn.disabled = false;
+    sheetSaveSyncBtn.disabled = false;
+  }
+}
+
+sheetUrlToggleBtn.addEventListener('click', () => {
+  sheetUrlRowEl.hidden = !sheetUrlRowEl.hidden;
+  if (!sheetUrlRowEl.hidden) {
+    sheetUrlInputEl.value = sheetCsvUrl;
+    sheetUrlInputEl.focus();
+  }
+});
+
+sheetSaveSyncBtn.addEventListener('click', () => {
+  const cleaned = sheetUrlInputEl.value.trim();
+  if (!cleaned) {
+    sheetCsvUrl = '';
+    saveStateToStorage();
+    updateSheetSyncUI();
+    sheetUrlRowEl.hidden = true;
+    setBackupStatus('Cleared Google Sheet URL.');
+    return;
+  }
+  sheetCsvUrl = cleaned;
+  saveStateToStorage();
+  updateSheetSyncUI();
+  syncFromGoogleSheet();
+});
+
+sheetSyncBtn.addEventListener('click', syncFromGoogleSheet);
 
 // --- Startup Initialization ---
 loadStateFromStorage();
+updateSheetSyncUI();
 renderBeatPads();
 updateSliderFill();
 setVisualOffsetMs(Math.round(visualOffsetSec * 1000), false);

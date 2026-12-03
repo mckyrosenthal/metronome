@@ -1169,13 +1169,71 @@ body {
   color: #fca5a5;
 }
 
-/* Backup Footer */
+/* Backup & Google Sheet Sync Footer */
 .backup-footer {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 10px;
   padding-top: 12px;
   border-top: 1px solid var(--border-subtle);
+}
+
+.sheet-sync-block {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.sheet-sync-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.link-btn {
+  background: transparent;
+  border: none;
+  color: var(--slider-fill);
+  font-family: inherit;
+  font-size: 0.78rem;
+  font-weight: 700;
+  cursor: pointer;
+  touch-action: manipulation;
+  padding: 2px 4px;
+}
+
+.sheet-url-row {
+  display: flex;
+  gap: 8px;
+}
+
+.sheet-url-row[hidden] {
+  display: none;
+}
+
+.sheet-url-input {
+  flex: 1;
+  min-width: 0;
+  font-size: 0.84rem;
+  padding: 8px 10px;
+}
+
+.sheet-save-btn {
+  flex: 0 0 auto;
+  min-height: 40px;
+  padding: 0 12px;
+}
+
+.sheet-sync-btn {
+  width: 100%;
+  border-color: var(--slider-fill);
+  color: var(--text-primary);
+}
+
+.sheet-sync-btn[hidden] {
+  display: none;
 }
 
 .backup-label {
