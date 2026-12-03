@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <rect width="512" height="512" rx="112" fill="#0c0e12"/>
+  <rect x="24" y="24" width="464" height="464" rx="92" fill="#151922" stroke="#2b3242" stroke-width="10"/>
+  <!-- 4 Beat LEDs across the top -->
+  <circle cx="122" cy="150" r="34" fill="#f59e0b"/>
+  <circle cx="211" cy="150" r="28" fill="#10b981"/>
+  <circle cx="301" cy="150" r="28" fill="#10b981"/>
+  <circle cx="390" cy="150" r="28" fill="#10b981"/>
+  <!-- Minimalist Metronome Body & Pendulum -->
+  <path d="M172 412 L222 232 L290 232 L340 412 Z" fill="#1e2533" stroke="#475569" stroke-width="10" stroke-linejoin="round"/>
+  <line x1="256" y1="392" x2="328" y2="238" stroke="#f59e0b" stroke-width="18" stroke-linecap="round"/>
+  <circle cx="310" cy="276" r="20" fill="#fbbf24"/>
+  <circle cx="256" cy="392" r="14" fill="#e2e8f0"/>
+</svg>

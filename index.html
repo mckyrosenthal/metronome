@@ -1,0 +1,272 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="theme-color" content="#0c0e12">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Metronome">
+  <title>Stage Metronome</title>
+  <link rel="manifest" href="manifest.json">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icon.svg">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body data-theme="hardware">
+  <div class="app-shell">
+    <header class="app-header">
+      <h1>Stage Metronome</h1>
+      <div class="theme-switcher" role="group" aria-label="Visual Style">
+        <button type="button" class="theme-btn is-active" data-theme-choice="hardware">Hardware</button>
+        <button type="button" class="theme-btn" data-theme-choice="neon">Stage Neon</button>
+        <button type="button" class="theme-btn" data-theme-choice="minimal">Minimal Pro</button>
+      </div>
+    </header>
+
+    <div class="workspace-grid">
+      <!-- LEFT COLUMN: METRONOME -->
+      <main class="metronome-column">
+        <section id="now-playing-bar" class="now-playing-bar" aria-label="Active Song Navigation" hidden>
+          <button type="button" id="prev-song-btn" class="nav-song-btn" aria-label="Previous Song">&#9664;</button>
+          <div class="now-playing-info">
+            <div class="now-playing-top">
+              <span id="now-playing-title" class="now-playing-title"></span>
+              <span id="now-playing-index" class="now-playing-index"></span>
+            </div>
+            <p id="now-playing-notes" class="now-playing-notes" hidden></p>
+          </div>
+          <button type="button" id="next-song-btn" class="nav-song-btn" aria-label="Next Song">&#9654;</button>
+        </section>
+
+        <section class="beats-section" aria-label="Beat Accents and Visual Indicator">
+          <div id="beat-row" class="beat-row"></div>
+          <p class="beats-hint">Tap any beat to cycle: Accent &bull; Normal &bull; Mute</p>
+        </section>
+
+        <section class="tempo-section" aria-label="Tempo Controls">
+          <div class="bpm-readout">
+            <input
+              type="text"
+              id="bpm-input"
+              class="bpm-input"
+              inputmode="numeric"
+              pattern="[0-9]*"
+              value="120"
+              maxlength="3"
+              aria-label="Tempo in BPM (tap to type)"
+            >
+            <span class="bpm-unit">BPM</span>
+          </div>
+          <p class="bpm-hint">Tap number to type &bull; Drag slider &bull; Or tap tempo</p>
+
+          <div class="slider-wrapper">
+            <input
+              type="range"
+              id="bpm-slider"
+              class="bpm-slider"
+              min="20"
+              max="300"
+              value="120"
+              aria-label="Tempo slider"
+            >
+            <div class="slider-ticks" aria-hidden="true">
+              <span>20</span>
+              <span>120</span>
+              <span>200</span>
+              <span>300</span>
+            </div>
+          </div>
+
+          <div class="step-buttons">
+            <div class="step-group step-group-left">
+              <button type="button" class="step-btn step-coarse" data-delta="-5">-5</button>
+              <button type="button" class="step-btn step-fine" data-delta="-1">-1</button>
+            </div>
+            <div class="step-group step-group-right">
+              <button type="button" class="step-btn step-fine" data-delta="1">+1</button>
+              <button type="button" class="step-btn step-coarse" data-delta="5">+5</button>
+            </div>
+          </div>
+
+          <div class="rhythm-controls">
+            <div class="rhythm-row">
+              <span class="rhythm-label">Meter</span>
+              <div class="pill-group" role="group" aria-label="Time Signature">
+                <button type="button" class="pill-btn meter-btn is-active" data-meter="4/4">4/4</button>
+                <button type="button" class="pill-btn meter-btn" data-meter="3/4">3/4</button>
+                <button type="button" class="pill-btn meter-btn" data-meter="6/8">6/8</button>
+              </div>
+            </div>
+
+            <div class="rhythm-row">
+              <span class="rhythm-label">Subdiv</span>
+              <div class="pill-group" role="group" aria-label="Subdivision">
+                <button type="button" class="pill-btn subdiv-btn is-active" data-subdiv="off">Off</button>
+                <button type="button" class="pill-btn subdiv-btn" data-subdiv="eighths">8ths</button>
+                <button type="button" class="pill-btn subdiv-btn" data-subdiv="triplets">Trip</button>
+                <button type="button" class="pill-btn subdiv-btn" data-subdiv="sixteenths">16ths</button>
+                <button type="button" class="pill-btn subdiv-btn" data-subdiv="shuffle">Shuffle</button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section class="transport-section">
+          <div class="transport-row">
+            <button type="button" id="tap-btn" class="tap-btn">
+              <span class="btn-led" aria-hidden="true"></span>
+              <span class="transport-content">
+                <span class="tap-dot" aria-hidden="true"></span>
+                <span>TAP</span>
+              </span>
+            </button>
+            <button type="button" id="play-stop-btn" class="play-stop-btn">
+              <span class="btn-led" aria-hidden="true"></span>
+              <span class="transport-content">
+                <span id="play-stop-icon" class="transport-icon" aria-hidden="true">&#9654;</span>
+                <span id="play-stop-label">START</span>
+              </span>
+            </button>
+          </div>
+        </section>
+
+        <section class="bluetooth-section" aria-label="Bluetooth Audio-Visual Sync">
+          <button
+            type="button"
+            id="bt-toggle-btn"
+            class="bt-toggle-btn"
+            aria-expanded="false"
+            aria-controls="bt-drawer"
+          >
+            <span class="bt-toggle-left">
+              <span class="bt-dot" aria-hidden="true"></span>
+              <span>Bluetooth Sync</span>
+            </span>
+            <span class="bt-toggle-right">
+              <span id="bt-status-badge" class="bt-status-badge">0 ms</span>
+              <span class="bt-chevron" aria-hidden="true">&#9662;</span>
+            </span>
+          </button>
+
+          <div id="bt-drawer" class="bt-drawer" hidden>
+            <div class="bt-row-header">
+              <label for="bt-offset-slider" class="bt-label">Visual Delay Offset</label>
+              <div class="bt-value-group">
+                <span id="bt-offset-value" class="bt-offset-value">+0 ms</span>
+                <button type="button" id="bt-reset-btn" class="bt-reset-btn">Reset</button>
+              </div>
+            </div>
+
+            <input
+              type="range"
+              id="bt-offset-slider"
+              class="bt-offset-slider"
+              min="0"
+              max="300"
+              step="5"
+              value="0"
+              aria-label="Bluetooth visual delay offset in milliseconds"
+            >
+            <div class="slider-ticks" aria-hidden="true">
+              <span>0 ms (Wired)</span>
+              <span>150 ms</span>
+              <span>300 ms</span>
+            </div>
+
+            <div class="bt-calibrate-block">
+              <button type="button" id="bt-calibrate-btn" class="bt-calibrate-btn">
+                Calibrate by Ear (6 Taps)
+              </button>
+              <p id="bt-calibrate-hint" class="bt-calibrate-hint">
+                Close your eyes and tap in time with what your Bluetooth headphones hear.
+              </p>
+            </div>
+
+            <label class="bt-keepalive-row">
+              <span class="bt-keepalive-text">
+                <span class="bt-label">Bluetooth Keep-Alive</span>
+                <span class="bt-subtext">Prevents earbuds from clipping clicks between beats</span>
+              </span>
+              <input type="checkbox" id="bt-keepalive-toggle" class="bt-checkbox">
+            </label>
+          </div>
+        </section>
+      </main>
+
+      <!-- RIGHT COLUMN (OR BELOW ON IPHONE): SETLIST MANAGER -->
+      <aside class="setlist-panel" aria-label="Setlist Manager">
+        <div class="setlist-header">
+          <div class="setlist-selector-row">
+            <select id="setlist-select" class="setlist-select" aria-label="Choose Setlist"></select>
+            <button type="button" id="new-setlist-btn" class="small-action-btn" title="New Setlist">+ List</button>
+            <button type="button" id="rename-setlist-btn" class="small-action-btn" title="Rename Setlist">Rename</button>
+            <button type="button" id="delete-setlist-btn" class="small-action-btn small-action-danger" title="Delete Setlist">&times;</button>
+          </div>
+
+          <div class="setlist-toolbar">
+            <button type="button" id="add-song-btn" class="primary-small-btn">
+              + Save Current as Song
+            </button>
+            <button type="button" id="update-active-song-btn" class="small-action-btn" hidden>
+              Update Active
+            </button>
+          </div>
+        </div>
+
+        <!-- Inline Add / Edit Song Form -->
+        <form id="song-form" class="song-form" hidden>
+          <div class="song-form-header">
+            <span id="song-form-heading" class="song-form-heading">Save Current Settings</span>
+            <span id="song-form-snapshot" class="song-form-snapshot">120 BPM &bull; 4/4</span>
+          </div>
+
+          <input
+            type="text"
+            id="song-title-input"
+            class="text-input"
+            placeholder="Song title (e.g., Superstition)"
+            maxlength="80"
+            required
+          >
+
+          <textarea
+            id="song-notes-input"
+            class="text-input notes-input"
+            rows="2"
+            placeholder="Optional stage notes (e.g., 4-bar hat count-in, half-time bridge)"
+            maxlength="240"
+          ></textarea>
+
+          <div class="song-form-actions">
+            <button type="button" id="song-form-cancel-btn" class="small-action-btn">Cancel</button>
+            <button type="submit" id="song-form-save-btn" class="primary-small-btn">Save Song</button>
+          </div>
+        </form>
+
+        <!-- Song List -->
+        <ul id="song-list" class="song-list"></ul>
+
+        <!-- Backup & Restore Footer -->
+        <div class="backup-footer">
+          <span class="backup-label">Backups (iCloud / Drive)</span>
+          <div class="backup-actions">
+            <button type="button" id="export-json-btn" class="small-action-btn">Export JSON</button>
+            <button type="button" id="export-csv-btn" class="small-action-btn">Export CSV</button>
+            <button type="button" id="import-file-btn" class="small-action-btn">Import</button>
+            <input
+              type="file"
+              id="import-file-input"
+              accept=".json,.csv,application/json,text/csv"
+              hidden
+            >
+          </div>
+          <p id="backup-status" class="backup-status" aria-live="polite"></p>
+        </div>
+      </aside>
+    </div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>

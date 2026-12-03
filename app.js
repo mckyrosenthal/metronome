@@ -1,0 +1,1410 @@
+// --- Constants & Configuration ---
+const MIN_BPM = 20;
+const MAX_BPM = 300;
+
+// Lookahead scheduler parameters:
+// JavaScript wakes up every 25 ms to check if any beats occur within the next 100 ms (0.1 s),
+// handing exact sample timestamps to the Web Audio hardware clock.
+const LOOKAHEAD_MS = 25.0;
+const SCHEDULE_AHEAD_SEC = 0.1;
+
+// Tap Tempo configuration: average up to the last 4 intervals (5 taps); reset if paused > 2 seconds
+const TAP_MAX_HISTORY = 5;
+const TAP_RESET_MS = 2000;
+
+// Bluetooth Sync & Empirical Calibration parameters
+const MAX_BT_OFFSET_MS = 300;
+const BT_CALIBRATION_TAPS = 6;
+const BT_KEEPALIVE_GAIN = 0.00003; // ~ -90 dB: completely inaudible, keeps Bluetooth DAC awake
+
+// localStorage persistence key
+const STORAGE_KEY = 'stage_metronome_data_v1';
+const VALID_THEMES = ['hardware', 'neon', 'minimal'];
+
+// Supported gig meters and their default accent patterns
+const METERS = {
+  '4/4': { beats: 4, defaultStates: ['accent', 'normal', 'normal', 'normal'] },
+  '3/4': { beats: 3, defaultStates: ['accent', 'normal', 'normal'] },
+  '6/8': { beats: 6, defaultStates: ['accent', 'normal', 'normal', 'accent', 'normal', 'normal'] },
+};
+
+// Subdivision grids: stepsPerBeat divides each main beat; activeSubSteps lists which sub-ticks sound
+const SUBDIVISIONS = {
+  off: { stepsPerBeat: 1, activeSubSteps: [0] },
+  eighths: { stepsPerBeat: 2, activeSubSteps: [0, 1] },
+  triplets: { stepsPerBeat: 3, activeSubSteps: [0, 1, 2] },
+  sixteenths: { stepsPerBeat: 4, activeSubSteps: [0, 1, 2, 3] },
+  shuffle: { stepsPerBeat: 3, activeSubSteps: [0, 2] }, // Swung triplet: skips the middle tick
+};
+
+// Ordered cycle when tapping a beat pad on screen
+const BEAT_STATE_CYCLE = ['accent', 'normal', 'mute'];
+
+// Parameterized click synthesis profiles (3:2 Perfect Fifth pitch ratio between Accent and Normal)
+const CLICK_PROFILES = {
+  accent: {
+    waveType: 'triangle',
+    freqHz: 1500,
+    peakGain: 1.0,
+    attackSec: 0.002,
+    decaySec: 0.040,
+    decayFloor: 0.001,
+    stopSec: 0.045,
+  },
+  normal: {
+    waveType: 'triangle',
+    freqHz: 1000,
+    peakGain: 0.65,
+    attackSec: 0.002,
+    decaySec: 0.032,
+    decayFloor: 0.001,
+    stopSec: 0.038,
+  },
+  subdivision: {
+    waveType: 'triangle',
+    freqHz: 750,
+    peakGain: 0.30,
+    attackSec: 0.002,
+    decaySec: 0.022,
+    decayFloor: 0.001,
+    stopSec: 0.026,
+  },
+  mute: null, // Silent audio; visual beat pad still pulses
+};
+
+// --- Metronome State ---
+let bpm = 120;
+let isPlaying = false;
+let currentMeter = '4/4';
+let beatsPerBar = METERS[currentMeter].beats;
+let beatStates = [...METERS[currentMeter].defaultStates];
+let currentSubdivision = 'off';
+let currentBeat = 0; // 0-indexed main beat counter (0..beatsPerBar-1)
+let currentSubStep = 0; // 0 = main beat; 1..stepsPerBeat-1 = subdivision tick
+
+let audioCtx = null;
+let nextNoteTime = 0.0; // Timestamp (in AudioContext seconds) of the next scheduled click
+let schedulerTimerId = null;
+
+// --- Visual Sync Queue ---
+// Holds upcoming { beatIndex, time } entries so the screen flashes on the exact audio clock timestamp
+const visualBeatQueue = [];
+let animationFrameId = null;
+let activeVisualBeat = -1;
+let activeBeatClearTime = 0.0;
+let visualOffsetSec = 0.0; // Future hook for Bluetooth headphone latency compensation (e.g., 0.18 s)
+
+// --- Tap Tempo State ---
+let tapTimestamps = [];
+let tapFlashTimeoutId = null;
+
+// --- Bluetooth Sync & Calibration State ---
+const recentScheduledBeatTimes = [];
+let isCalibratingBt = false;
+let btCalibrationLagsSec = [];
+let keepAliveEnabled = false;
+let keepAliveOsc = null;
+let keepAliveGain = null;
+
+// --- Screen Wake Lock State (Prevents iPad / iPhone Sleep Mid-Song) ---
+let wakeLockSentinel = null;
+
+// --- DOM Elements (references to controls on the HTML page) ---
+const beatRowEl = document.getElementById('beat-row');
+const bpmInputEl = document.getElementById('bpm-input');
+const bpmSliderEl = document.getElementById('bpm-slider');
+const playStopBtn = document.getElementById('play-stop-btn');
+const playStopIconEl = document.getElementById('play-stop-icon');
+const playStopLabelEl = document.getElementById('play-stop-label');
+const tapBtn = document.getElementById('tap-btn');
+const stepButtons = document.querySelectorAll('.step-btn');
+const meterButtons = document.querySelectorAll('.meter-btn');
+const subdivButtons = document.querySelectorAll('.subdiv-btn');
+const themeButtons = document.querySelectorAll('.theme-btn');
+let beatPads = []; // Dynamically populated by renderBeatPads() whenever meter changes
+
+const btToggleBtn = document.getElementById('bt-toggle-btn');
+const btDrawerEl = document.getElementById('bt-drawer');
+const btStatusBadgeEl = document.getElementById('bt-status-badge');
+const btOffsetSliderEl = document.getElementById('bt-offset-slider');
+const btOffsetValueEl = document.getElementById('bt-offset-value');
+const btResetBtn = document.getElementById('bt-reset-btn');
+const btCalibrateBtn = document.getElementById('bt-calibrate-btn');
+const btCalibrateHintEl = document.getElementById('bt-calibrate-hint');
+const btKeepAliveToggleEl = document.getElementById('bt-keepalive-toggle');
+
+// Setlist DOM elements
+const nowPlayingBarEl = document.getElementById('now-playing-bar');
+const prevSongBtn = document.getElementById('prev-song-btn');
+const nextSongBtn = document.getElementById('next-song-btn');
+const nowPlayingTitleEl = document.getElementById('now-playing-title');
+const nowPlayingIndexEl = document.getElementById('now-playing-index');
+const nowPlayingNotesEl = document.getElementById('now-playing-notes');
+
+const setlistSelectEl = document.getElementById('setlist-select');
+const newSetlistBtn = document.getElementById('new-setlist-btn');
+const renameSetlistBtn = document.getElementById('rename-setlist-btn');
+const deleteSetlistBtn = document.getElementById('delete-setlist-btn');
+const addSongBtn = document.getElementById('add-song-btn');
+const updateActiveSongBtn = document.getElementById('update-active-song-btn');
+
+const songFormEl = document.getElementById('song-form');
+const songFormHeadingEl = document.getElementById('song-form-heading');
+const songFormSnapshotEl = document.getElementById('song-form-snapshot');
+const songTitleInputEl = document.getElementById('song-title-input');
+const songNotesInputEl = document.getElementById('song-notes-input');
+const songFormCancelBtn = document.getElementById('song-form-cancel-btn');
+const songListEl = document.getElementById('song-list');
+
+const exportJsonBtn = document.getElementById('export-json-btn');
+const exportCsvBtn = document.getElementById('export-csv-btn');
+const importFileBtn = document.getElementById('import-file-btn');
+const importFileInputEl = document.getElementById('import-file-input');
+const backupStatusEl = document.getElementById('backup-status');
+
+// --- Setlist & Preferences State ---
+let setlists = [];
+let activeSetlistId = null;
+let activeSongId = null;
+let editingSongId = null;
+let currentTheme = 'hardware';
+
+// --- Audio Engine ---
+
+/**
+ * Initializes or wakes up the browser's AudioContext.
+ * Must be called inside a user gesture (tap or click) so Safari unlocks audio playback.
+ */
+function ensureAudioContext() {
+  if (!audioCtx) {
+    const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+    audioCtx = new AudioContextClass();
+  }
+
+  // On iOS 17+, setting audioSession to 'playback' allows sound even if the hardware Silent switch is on.
+  if ('audioSession' in navigator) {
+    try {
+      navigator.audioSession.type = 'playback';
+    } catch (err) {
+      // Safely ignore on browsers that do not support configuring audioSession
+    }
+  }
+
+  if (audioCtx.state === 'suspended') {
+    audioCtx.resume();
+  }
+}
+
+/**
+ * Schedules a single percussive click at hardware timestamp `time` using the given sound `profile`.
+ */
+function scheduleClick(time, profile) {
+  if (!profile) return; // Muted beat: skip audio generation
+
+  const osc = audioCtx.createOscillator();
+  const gainNode = audioCtx.createGain();
+
+  osc.type = profile.waveType;
+  osc.frequency.setValueAtTime(profile.freqHz, time);
+
+  gainNode.gain.setValueAtTime(profile.decayFloor, time);
+  gainNode.gain.linearRampToValueAtTime(profile.peakGain, time + profile.attackSec);
+  gainNode.gain.exponentialRampToValueAtTime(profile.decayFloor, time + profile.decaySec);
+
+  osc.connect(gainNode);
+  gainNode.connect(audioCtx.destination);
+
+  osc.start(time);
+  osc.stop(time + profile.stopSec);
+}
+
+/**
+ * Advances `nextNoteTime` forward by one subdivision tick and wraps beat/sub-step counters cleanly.
+ */
+function advanceNote() {
+  const subConfig = SUBDIVISIONS[currentSubdivision];
+  const stepDurationSec = (60.0 / bpm) / subConfig.stepsPerBeat;
+  nextNoteTime += stepDurationSec;
+
+  currentSubStep += 1;
+  if (currentSubStep >= subConfig.stepsPerBeat) {
+    currentSubStep = 0;
+    currentBeat = (currentBeat + 1) % beatsPerBar;
+  }
+}
+
+/**
+ * Lookahead loop: runs every 25 ms and queues any clicks falling within the next 100 ms window.
+ */
+function scheduler() {
+  while (nextNoteTime < audioCtx.currentTime + SCHEDULE_AHEAD_SEC) {
+    if (currentSubStep === 0) {
+      const stateName = beatStates[currentBeat];
+      const profile = CLICK_PROFILES[stateName];
+
+      scheduleClick(nextNoteTime, profile);
+
+      // Record exact hardware timestamp for Bluetooth phase-lag calibration (main beats only)
+      recentScheduledBeatTimes.push(nextNoteTime);
+      if (recentScheduledBeatTimes.length > 16) {
+        recentScheduledBeatTimes.shift();
+      }
+
+      // Push beat timestamp onto the visual queue so only main beats flash the beat pads
+      visualBeatQueue.push({
+        beatIndex: currentBeat,
+        time: nextNoteTime,
+      });
+      if (visualBeatQueue.length > 32) {
+        visualBeatQueue.shift(); // Cap queue size if browser tab is left in the background
+      }
+    } else {
+      const subConfig = SUBDIVISIONS[currentSubdivision];
+      if (subConfig.activeSubSteps.includes(currentSubStep)) {
+        scheduleClick(nextNoteTime, CLICK_PROFILES.subdivision);
+      }
+    }
+
+    advanceNote();
+  }
+  schedulerTimerId = window.setTimeout(scheduler, LOOKAHEAD_MS);
+}
+
+// --- Visual Display Sync Loop ---
+
+function clearActiveBeatHighlight() {
+  if (activeVisualBeat !== -1 && beatPads[activeVisualBeat]) {
+    beatPads[activeVisualBeat].classList.remove('is-active');
+  }
+  activeVisualBeat = -1;
+}
+
+/**
+ * Runs at the display refresh rate (60–120 Hz) via requestAnimationFrame.
+ * Compares the audio hardware clock (`audioCtx.currentTime`) against queued beat timestamps.
+ */
+function drawVisuals() {
+  if (!isPlaying) return;
+
+  const currentTime = audioCtx.currentTime;
+
+  // Drain any scheduled beats whose display timestamp has arrived
+  while (
+    visualBeatQueue.length > 0 &&
+    visualBeatQueue[0].time + visualOffsetSec <= currentTime
+  ) {
+    const beatEvent = visualBeatQueue.shift();
+
+    clearActiveBeatHighlight();
+    if (beatEvent.beatIndex < beatPads.length) {
+      activeVisualBeat = beatEvent.beatIndex;
+      beatPads[activeVisualBeat].classList.add('is-active');
+    }
+
+    // Strobe duration: max 180 ms at slow/medium tempos, or 60% of a beat at very fast tempos
+    const flashDurationSec = Math.min(0.18, 0.6 * (60.0 / bpm));
+    activeBeatClearTime = beatEvent.time + visualOffsetSec + flashDurationSec;
+  }
+
+  // Turn off the flash cleanly once the strobe window finishes
+  if (activeVisualBeat !== -1 && currentTime >= activeBeatClearTime) {
+    clearActiveBeatHighlight();
+  }
+
+  animationFrameId = window.requestAnimationFrame(drawVisuals);
+}
+
+// --- Bluetooth Keep-Alive (Prevents Earbud Auto-Mute Between Clicks) ---
+
+function startKeepAlive() {
+  if (!keepAliveEnabled || !audioCtx || keepAliveOsc) return;
+
+  keepAliveOsc = audioCtx.createOscillator();
+  keepAliveGain = audioCtx.createGain();
+  keepAliveOsc.type = 'sine';
+  keepAliveOsc.frequency.setValueAtTime(20, audioCtx.currentTime); // Sub-audible 20 Hz
+  keepAliveGain.gain.setValueAtTime(BT_KEEPALIVE_GAIN, audioCtx.currentTime);
+
+  keepAliveOsc.connect(keepAliveGain);
+  keepAliveGain.connect(audioCtx.destination);
+  keepAliveOsc.start();
+}
+
+function stopKeepAlive() {
+  if (!keepAliveOsc) return;
+
+  try {
+    keepAliveOsc.stop();
+    keepAliveOsc.disconnect();
+    keepAliveGain.disconnect();
+  } catch (err) {
+    // Ignore if already stopped
+  }
+  keepAliveOsc = null;
+  keepAliveGain = null;
+}
+
+// --- Screen Wake Lock (Keeps iPad / iPhone Screen Awake While Playing) ---
+
+async function requestWakeLock() {
+  if (!('wakeLock' in navigator) || wakeLockSentinel) return;
+  try {
+    wakeLockSentinel = await navigator.wakeLock.request('screen');
+    wakeLockSentinel.addEventListener('release', () => {
+      wakeLockSentinel = null;
+    });
+  } catch (err) {
+    // Safely ignore if battery saver or browser policy blocks wake lock
+  }
+}
+
+async function releaseWakeLock() {
+  if (!wakeLockSentinel) return;
+  try {
+    await wakeLockSentinel.release();
+  } catch (err) {
+    // Safely ignore if already released
+  }
+  wakeLockSentinel = null;
+}
+
+// Re-acquire Wake Lock automatically if returning to the app while the metronome is playing
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && isPlaying) {
+    requestWakeLock();
+  }
+});
+
+// --- Transport Start / Stop ---
+
+function startMetronome() {
+  if (isPlaying) return;
+
+  ensureAudioContext();
+  isPlaying = true;
+  currentBeat = 0; // Always count in cleanly from Beat 1
+  currentSubStep = 0;
+  visualBeatQueue.length = 0;
+  recentScheduledBeatTimes.length = 0;
+
+  startKeepAlive();
+  requestWakeLock();
+
+  // Start Beat 1 50 ms in the future so the initial attack isn't clipped
+  nextNoteTime = audioCtx.currentTime + 0.05;
+  scheduler();
+  animationFrameId = window.requestAnimationFrame(drawVisuals);
+
+  playStopIconEl.textContent = '\u25A0'; // Solid Stop square
+  playStopLabelEl.textContent = 'STOP';
+  playStopBtn.classList.add('is-playing');
+}
+
+function stopMetronome() {
+  if (!isPlaying) return;
+
+  isPlaying = false;
+  if (schedulerTimerId !== null) {
+    window.clearTimeout(schedulerTimerId);
+    schedulerTimerId = null;
+  }
+  if (animationFrameId !== null) {
+    window.cancelAnimationFrame(animationFrameId);
+    animationFrameId = null;
+  }
+
+  stopKeepAlive();
+  releaseWakeLock();
+  cancelBtCalibration();
+
+  visualBeatQueue.length = 0;
+  recentScheduledBeatTimes.length = 0;
+  clearActiveBeatHighlight();
+  currentBeat = 0;
+  currentSubStep = 0;
+
+  playStopIconEl.textContent = '\u25B6'; // Solid Play triangle
+  playStopLabelEl.textContent = 'START';
+  playStopBtn.classList.remove('is-playing');
+}
+
+// --- Tempo Controls (Slider, Step Buttons, Direct Typing, Tap Tempo) ---
+
+function updateSliderFill() {
+  const pct = ((bpm - MIN_BPM) / (MAX_BPM - MIN_BPM)) * 100;
+  bpmSliderEl.style.setProperty('--slider-pct', `${pct}%`);
+}
+
+function setBpm(newBpm) {
+  bpm = Math.min(MAX_BPM, Math.max(MIN_BPM, Math.round(newBpm)));
+  bpmInputEl.value = String(bpm);
+  bpmSliderEl.value = String(bpm);
+  updateSliderFill();
+}
+
+function commitTypedBpm() {
+  const parsed = Number(bpmInputEl.value.trim());
+  if (Number.isFinite(parsed) && bpmInputEl.value.trim() !== '') {
+    setBpm(parsed);
+  } else {
+    // Restore previous valid BPM if the input was cleared or non-numeric
+    bpmInputEl.value = String(bpm);
+  }
+}
+
+bpmInputEl.addEventListener('focus', () => {
+  bpmInputEl.select();
+});
+
+bpmInputEl.addEventListener('keydown', (event) => {
+  if (event.key === 'Enter') {
+    commitTypedBpm();
+    bpmInputEl.blur();
+  } else if (event.key === 'Escape') {
+    bpmInputEl.value = String(bpm);
+    bpmInputEl.blur();
+  }
+});
+
+bpmInputEl.addEventListener('blur', commitTypedBpm);
+
+bpmSliderEl.addEventListener('input', (event) => {
+  setBpm(Number(event.target.value));
+});
+
+stepButtons.forEach((button) => {
+  button.addEventListener('click', () => {
+    const delta = Number(button.dataset.delta);
+    setBpm(bpm + delta);
+  });
+});
+
+function handleTapTempo() {
+  const now = performance.now();
+
+  // Start a fresh tap sequence if more than 2 seconds have elapsed since the previous tap
+  if (tapTimestamps.length > 0 && now - tapTimestamps[tapTimestamps.length - 1] > TAP_RESET_MS) {
+    tapTimestamps = [];
+  }
+
+  tapTimestamps.push(now);
+  if (tapTimestamps.length > TAP_MAX_HISTORY) {
+    tapTimestamps.shift();
+  }
+
+  // Average the intervals across recent taps (telescoping sum: (t_last - t_first) / (n - 1))
+  if (tapTimestamps.length >= 2) {
+    const spanMs = tapTimestamps[tapTimestamps.length - 1] - tapTimestamps[0];
+    const avgIntervalMs = spanMs / (tapTimestamps.length - 1);
+    if (avgIntervalMs > 0) {
+      setBpm(60000 / avgIntervalMs);
+    }
+  }
+
+  // Quick tactile button highlight
+  tapBtn.classList.add('is-tapped');
+  if (tapFlashTimeoutId !== null) window.clearTimeout(tapFlashTimeoutId);
+  tapFlashTimeoutId = window.setTimeout(() => {
+    tapBtn.classList.remove('is-tapped');
+  }, 110);
+}
+
+tapBtn.addEventListener('click', handleTapTempo);
+
+// --- Dynamic Beat Pad Rendering, Meter & Subdivision Controls ---
+
+function updateBeatPadUI(beatIndex) {
+  const pad = beatPads[beatIndex];
+  if (!pad) return;
+  const state = beatStates[beatIndex];
+  const labelEl = pad.querySelector('.beat-state-label');
+
+  pad.classList.remove('state-accent', 'state-normal', 'state-mute');
+  pad.classList.add(`state-${state}`);
+  labelEl.textContent = state.toUpperCase();
+  pad.setAttribute(
+    'aria-label',
+    `Beat ${beatIndex + 1}: ${state.charAt(0).toUpperCase() + state.slice(1)}`
+  );
+}
+
+function renderBeatPads() {
+  clearActiveBeatHighlight();
+  beatRowEl.innerHTML = '';
+  beatRowEl.classList.toggle('beats-6', beatsPerBar >= 6);
+
+  const createdPads = [];
+  for (let i = 0; i < beatsPerBar; i += 1) {
+    const pad = document.createElement('button');
+    pad.type = 'button';
+    pad.className = 'beat-pad';
+    pad.dataset.beat = String(i);
+    pad.innerHTML = `
+      <span class="beat-meter" aria-hidden="true"></span>
+      <span class="beat-number">${i + 1}</span>
+      <span class="beat-state-label"></span>
+    `;
+
+    pad.addEventListener('click', () => {
+      const currentState = beatStates[i];
+      const nextIndex = (BEAT_STATE_CYCLE.indexOf(currentState) + 1) % BEAT_STATE_CYCLE.length;
+      beatStates[i] = BEAT_STATE_CYCLE[nextIndex];
+      updateBeatPadUI(i);
+    });
+
+    beatRowEl.appendChild(pad);
+    createdPads.push(pad);
+  }
+
+  beatPads = createdPads;
+  for (let i = 0; i < beatsPerBar; i += 1) {
+    updateBeatPadUI(i);
+  }
+}
+
+function setMeter(meterKey) {
+  const config = METERS[meterKey];
+  if (!config) return;
+
+  currentMeter = meterKey;
+  beatsPerBar = config.beats;
+  beatStates = [...config.defaultStates];
+  currentBeat = currentBeat % beatsPerBar;
+  visualBeatQueue.length = 0;
+
+  meterButtons.forEach((btn) => {
+    btn.classList.toggle('is-active', btn.dataset.meter === meterKey);
+  });
+
+  renderBeatPads();
+}
+
+function setSubdivision(subdivKey) {
+  if (!SUBDIVISIONS[subdivKey]) return;
+
+  currentSubdivision = subdivKey;
+  if (currentSubStep >= SUBDIVISIONS[subdivKey].stepsPerBeat) {
+    currentSubStep = 0;
+  }
+
+  subdivButtons.forEach((btn) => {
+    btn.classList.toggle('is-active', btn.dataset.subdiv === subdivKey);
+  });
+}
+
+meterButtons.forEach((btn) => {
+  btn.addEventListener('click', () => setMeter(btn.dataset.meter));
+});
+
+subdivButtons.forEach((btn) => {
+  btn.addEventListener('click', () => setSubdivision(btn.dataset.subdiv));
+});
+
+// --- Theme Switcher ---
+
+function setTheme(choice, shouldPersist = true) {
+  if (!VALID_THEMES.includes(choice)) return;
+  currentTheme = choice;
+  document.body.dataset.theme = choice;
+
+  themeButtons.forEach((btn) => {
+    btn.classList.toggle('is-active', btn.dataset.themeChoice === choice);
+  });
+
+  if (shouldPersist) saveStateToStorage();
+}
+
+themeButtons.forEach((button) => {
+  button.addEventListener('click', () => setTheme(button.dataset.themeChoice));
+});
+
+// --- Transport & Keyboard Shortcuts ---
+
+playStopBtn.addEventListener('click', () => {
+  if (isPlaying) {
+    stopMetronome();
+  } else {
+    startMetronome();
+  }
+});
+
+// Allow pressing Spacebar on a Mac keyboard to toggle Start / Stop during testing
+window.addEventListener('keydown', (event) => {
+  const tag = event.target.tagName;
+  if (event.code === 'Space' && tag !== 'INPUT' && tag !== 'TEXTAREA' && tag !== 'SELECT') {
+    event.preventDefault();
+    if (isPlaying) {
+      stopMetronome();
+    } else {
+      startMetronome();
+    }
+  }
+});
+
+// --- Bluetooth Sync Controls & Empirical 6-Tap Median Calibration ---
+
+function setVisualOffsetMs(offsetMs, shouldPersist = true) {
+  const clamped = Math.min(MAX_BT_OFFSET_MS, Math.max(0, Math.round(offsetMs / 5) * 5));
+  visualOffsetSec = clamped / 1000.0;
+
+  btOffsetSliderEl.value = String(clamped);
+  btOffsetValueEl.textContent = `+${clamped} ms`;
+  btStatusBadgeEl.textContent = clamped > 0 ? `+${clamped} ms` : '0 ms';
+  btToggleBtn.classList.toggle('has-offset', clamped > 0);
+
+  const pct = (clamped / MAX_BT_OFFSET_MS) * 100;
+  btOffsetSliderEl.style.setProperty('--bt-slider-pct', `${pct}%`);
+
+  if (shouldPersist) saveStateToStorage();
+}
+
+function cancelBtCalibration(message) {
+  isCalibratingBt = false;
+  btCalibrationLagsSec = [];
+  btCalibrateBtn.classList.remove('is-calibrating');
+  btCalibrateBtn.textContent = `Calibrate by Ear (${BT_CALIBRATION_TAPS} Taps)`;
+  if (message) {
+    btCalibrateHintEl.textContent = message;
+  }
+}
+
+function measureTapLagSec(tapAudioTime) {
+  const beatDurationSec = 60.0 / bpm;
+  // Allow up to 80 ms of early human anticipation on wired output, while measuring positive BT lag cleanly
+  const minWindow = -0.08;
+  const maxWindow = beatDurationSec - 0.08;
+
+  for (let i = recentScheduledBeatTimes.length - 1; i >= 0; i -= 1) {
+    const lag = tapAudioTime - recentScheduledBeatTimes[i];
+    if (lag >= minWindow && lag <= maxWindow) {
+      return Math.max(0, lag);
+    }
+  }
+  return null;
+}
+
+function computeMedian(values) {
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  if (sorted.length % 2 === 0) {
+    return (sorted[mid - 1] + sorted[mid]) / 2;
+  }
+  return sorted[mid];
+}
+
+btToggleBtn.addEventListener('click', () => {
+  const willOpen = btDrawerEl.hidden;
+  btDrawerEl.hidden = !willOpen;
+  btToggleBtn.setAttribute('aria-expanded', String(willOpen));
+  if (!willOpen) {
+    cancelBtCalibration();
+  }
+});
+
+btOffsetSliderEl.addEventListener('input', (event) => {
+  setVisualOffsetMs(Number(event.target.value));
+});
+
+btResetBtn.addEventListener('click', () => {
+  cancelBtCalibration('Reset to 0 ms (wired).');
+  setVisualOffsetMs(0);
+});
+
+btCalibrateBtn.addEventListener('click', () => {
+  if (!isCalibratingBt) {
+    if (!isPlaying) {
+      startMetronome();
+    }
+    isCalibratingBt = true;
+    btCalibrationLagsSec = [];
+    btCalibrateBtn.classList.add('is-calibrating');
+    btCalibrateBtn.textContent = `Tap in Time with Ears (0 / ${BT_CALIBRATION_TAPS})`;
+    btCalibrateHintEl.textContent = 'Close your eyes and tap strictly on the clicks you hear.';
+    return;
+  }
+
+  const lagSec = measureTapLagSec(audioCtx.currentTime);
+  if (lagSec !== null) {
+    btCalibrationLagsSec.push(lagSec);
+  }
+
+  const count = btCalibrationLagsSec.length;
+  if (count < BT_CALIBRATION_TAPS) {
+    btCalibrateBtn.textContent = `Tap in Time with Ears (${count} / ${BT_CALIBRATION_TAPS})`;
+  } else {
+    const medianMs = computeMedian(btCalibrationLagsSec) * 1000.0;
+    setVisualOffsetMs(medianMs);
+    const appliedMs = Math.round(visualOffsetSec * 1000);
+    cancelBtCalibration(`Calibrated to +${appliedMs} ms (median of ${BT_CALIBRATION_TAPS} taps).`);
+  }
+});
+
+btKeepAliveToggleEl.addEventListener('change', (event) => {
+  keepAliveEnabled = event.target.checked;
+  if (keepAliveEnabled && isPlaying) {
+    startKeepAlive();
+  } else if (!keepAliveEnabled) {
+    stopKeepAlive();
+  }
+  saveStateToStorage();
+});
+
+// --- Setlist Manager, localStorage Persistence & JSON/CSV Backup ---
+
+const SUBDIV_LABELS = {
+  off: 'Quarter',
+  eighths: '8ths',
+  triplets: 'Triplets',
+  sixteenths: '16ths',
+  shuffle: 'Shuffle',
+};
+
+function generateId(prefix) {
+  return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+}
+
+function createDefaultSetlists() {
+  return [
+    {
+      id: generateId('set'),
+      name: 'Main Gig Setlist',
+      songs: [
+        {
+          id: generateId('song'),
+          title: 'Example: Funk Opener',
+          bpm: 108,
+          meter: '4/4',
+          subdivision: 'sixteenths',
+          beatStates: ['accent', 'normal', 'normal', 'normal'],
+          notes: '4-bar hi-hat count-in, crisp snare on 2 & 4',
+        },
+        {
+          id: generateId('song'),
+          title: 'Example: 6/8 Ballad',
+          bpm: 132,
+          meter: '6/8',
+          subdivision: 'off',
+          beatStates: ['accent', 'normal', 'normal', 'accent', 'normal', 'normal'],
+          notes: 'Rim click on 4 during verse, open up on chorus',
+        },
+      ],
+    },
+  ];
+}
+
+function sanitizeSong(raw) {
+  const meter = METERS[raw.meter] ? raw.meter : '4/4';
+  const expectedBeats = METERS[meter].beats;
+  const subdivision = SUBDIVISIONS[raw.subdivision] ? raw.subdivision : 'off';
+  const parsedBpm = Number(raw.bpm);
+  const safeBpm = Number.isFinite(parsedBpm)
+    ? Math.min(MAX_BPM, Math.max(MIN_BPM, Math.round(parsedBpm)))
+    : 120;
+
+  let states = [...METERS[meter].defaultStates];
+  if (Array.isArray(raw.beatStates) && raw.beatStates.length === expectedBeats) {
+    states = raw.beatStates.map((s) => (BEAT_STATE_CYCLE.includes(s) ? s : 'normal'));
+  }
+
+  return {
+    id: typeof raw.id === 'string' && raw.id ? raw.id : generateId('song'),
+    title: String(raw.title || 'Untitled Song').trim().slice(0, 80) || 'Untitled Song',
+    bpm: safeBpm,
+    meter,
+    subdivision,
+    beatStates: states,
+    notes: String(raw.notes || '').trim().slice(0, 240),
+  };
+}
+
+function getActiveSetlist() {
+  return setlists.find((s) => s.id === activeSetlistId) || setlists[0] || null;
+}
+
+function saveStateToStorage() {
+  const payload = {
+    version: 1,
+    preferences: {
+      theme: currentTheme,
+      btOffsetMs: Math.round(visualOffsetSec * 1000),
+      btKeepAlive: keepAliveEnabled,
+    },
+    activeSetlistId,
+    activeSongId,
+    setlists,
+  };
+
+  try {
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
+  } catch (err) {
+    setBackupStatus('Warning: Could not auto-save to browser storage. Export JSON to back up.');
+  }
+}
+
+function loadStateFromStorage() {
+  let loaded = null;
+  try {
+    const raw = window.localStorage.getItem(STORAGE_KEY);
+    if (raw) loaded = JSON.parse(raw);
+  } catch (err) {
+    loaded = null;
+  }
+
+  if (loaded && Array.isArray(loaded.setlists) && loaded.setlists.length > 0) {
+    setlists = loaded.setlists.map((sl) => ({
+      id: typeof sl.id === 'string' && sl.id ? sl.id : generateId('set'),
+      name: String(sl.name || 'Untitled Setlist').trim() || 'Untitled Setlist',
+      songs: Array.isArray(sl.songs) ? sl.songs.map(sanitizeSong) : [],
+    }));
+    activeSetlistId = setlists.some((s) => s.id === loaded.activeSetlistId)
+      ? loaded.activeSetlistId
+      : setlists[0].id;
+    activeSongId = loaded.activeSongId || null;
+
+    if (loaded.preferences) {
+      if (loaded.preferences.theme) setTheme(loaded.preferences.theme, false);
+      if (Number.isFinite(loaded.preferences.btOffsetMs)) {
+        setVisualOffsetMs(loaded.preferences.btOffsetMs, false);
+      }
+      keepAliveEnabled = Boolean(loaded.preferences.btKeepAlive);
+      btKeepAliveToggleEl.checked = keepAliveEnabled;
+    }
+  } else {
+    setlists = createDefaultSetlists();
+    activeSetlistId = setlists[0].id;
+    activeSongId = null;
+  }
+}
+
+function setBackupStatus(message) {
+  backupStatusEl.textContent = message;
+}
+
+function loadSongIntoMetronome(song) {
+  if (!song) return;
+  activeSongId = song.id;
+
+  setBpm(song.bpm);
+  setMeter(song.meter);
+  beatStates = [...song.beatStates];
+  for (let i = 0; i < beatsPerBar; i += 1) {
+    updateBeatPadUI(i);
+  }
+  setSubdivision(song.subdivision);
+
+  renderNowPlaying();
+  renderSongList();
+  saveStateToStorage();
+}
+
+function renderNowPlaying() {
+  const setlist = getActiveSetlist();
+  if (!setlist || !activeSongId) {
+    nowPlayingBarEl.hidden = true;
+    updateActiveSongBtn.hidden = true;
+    return;
+  }
+
+  const idx = setlist.songs.findIndex((s) => s.id === activeSongId);
+  if (idx === -1) {
+    activeSongId = null;
+    nowPlayingBarEl.hidden = true;
+    updateActiveSongBtn.hidden = true;
+    return;
+  }
+
+  const song = setlist.songs[idx];
+  nowPlayingBarEl.hidden = false;
+  updateActiveSongBtn.hidden = false;
+  nowPlayingTitleEl.textContent = song.title;
+  nowPlayingIndexEl.textContent = `${idx + 1} / ${setlist.songs.length}`;
+
+  if (song.notes) {
+    nowPlayingNotesEl.textContent = song.notes;
+    nowPlayingNotesEl.hidden = false;
+  } else {
+    nowPlayingNotesEl.textContent = '';
+    nowPlayingNotesEl.hidden = true;
+  }
+}
+
+function renderSetlistSelect() {
+  setlistSelectEl.innerHTML = '';
+  setlists.forEach((sl) => {
+    const opt = document.createElement('option');
+    opt.value = sl.id;
+    opt.textContent = `${sl.name} (${sl.songs.length})`;
+    if (sl.id === activeSetlistId) opt.selected = true;
+    setlistSelectEl.appendChild(opt);
+  });
+}
+
+function renderSongList() {
+  const setlist = getActiveSetlist();
+  songListEl.innerHTML = '';
+
+  if (!setlist || setlist.songs.length === 0) {
+    const empty = document.createElement('li');
+    empty.className = 'song-empty';
+    empty.textContent = 'No songs in this setlist yet. Dial in a tempo and click "+ Save Current as Song".';
+    songListEl.appendChild(empty);
+    return;
+  }
+
+  setlist.songs.forEach((song, index) => {
+    const li = document.createElement('li');
+    li.className = 'song-item';
+    if (song.id === activeSongId) li.classList.add('is-selected');
+
+    const subdivText = song.subdivision === 'off' ? '' : ` • ${SUBDIV_LABELS[song.subdivision]}`;
+
+    li.innerHTML = `
+      <span class="song-num">${index + 1}</span>
+      <div class="song-main">
+        <div class="song-title"></div>
+        <div class="song-meta">${song.bpm} BPM &bull; ${song.meter}${subdivText}</div>
+        ${song.notes ? '<div class="song-notes-preview"></div>' : ''}
+      </div>
+      <div class="song-row-actions">
+        <button type="button" class="row-icon-btn row-up" title="Move Up" aria-label="Move Up">&#8593;</button>
+        <button type="button" class="row-icon-btn row-down" title="Move Down" aria-label="Move Down">&#8595;</button>
+        <button type="button" class="row-icon-btn row-edit" title="Edit Song" aria-label="Edit Song">&#9998;</button>
+        <button type="button" class="row-icon-btn row-delete" title="Delete Song" aria-label="Delete Song">&times;</button>
+      </div>
+    `;
+
+    // Use textContent for user-entered strings to prevent HTML injection
+    li.querySelector('.song-title').textContent = song.title;
+    const notesEl = li.querySelector('.song-notes-preview');
+    if (notesEl) notesEl.textContent = song.notes;
+
+    li.addEventListener('click', (event) => {
+      if (event.target.closest('.song-row-actions')) return;
+      loadSongIntoMetronome(song);
+    });
+
+    li.querySelector('.row-up').addEventListener('click', () => moveSong(index, -1));
+    li.querySelector('.row-down').addEventListener('click', () => moveSong(index, 1));
+    li.querySelector('.row-edit').addEventListener('click', () => openSongForm(song));
+    li.querySelector('.row-delete').addEventListener('click', () => deleteSong(song.id));
+
+    songListEl.appendChild(li);
+  });
+}
+
+function renderAllSetlistUI() {
+  renderSetlistSelect();
+  renderSongList();
+  renderNowPlaying();
+}
+
+function moveSong(index, delta) {
+  const setlist = getActiveSetlist();
+  if (!setlist) return;
+  const target = index + delta;
+  if (target < 0 || target >= setlist.songs.length) return;
+
+  const [moved] = setlist.songs.splice(index, 1);
+  setlist.songs.splice(target, 0, moved);
+  saveStateToStorage();
+  renderAllSetlistUI();
+}
+
+function deleteSong(songId) {
+  const setlist = getActiveSetlist();
+  if (!setlist) return;
+  setlist.songs = setlist.songs.filter((s) => s.id !== songId);
+  if (activeSongId === songId) activeSongId = null;
+  saveStateToStorage();
+  renderAllSetlistUI();
+}
+
+function openSongForm(songToEdit = null) {
+  editingSongId = songToEdit ? songToEdit.id : null;
+  const subdivLabel = currentSubdivision === 'off' ? '' : ` • ${SUBDIV_LABELS[currentSubdivision]}`;
+
+  if (songToEdit) {
+    songFormHeadingEl.textContent = 'Edit Song';
+    songFormSnapshotEl.textContent = `${songToEdit.bpm} BPM • ${songToEdit.meter}`;
+    songTitleInputEl.value = songToEdit.title;
+    songNotesInputEl.value = songToEdit.notes;
+  } else {
+    songFormHeadingEl.textContent = 'Save Current Settings';
+    songFormSnapshotEl.textContent = `${bpm} BPM • ${currentMeter}${subdivLabel}`;
+    songTitleInputEl.value = '';
+    songNotesInputEl.value = '';
+  }
+
+  songFormEl.hidden = false;
+  songTitleInputEl.focus();
+}
+
+function closeSongForm() {
+  editingSongId = null;
+  songFormEl.hidden = true;
+  songFormEl.reset();
+}
+
+// Prev / Next Song Navigation
+function stepActiveSong(delta) {
+  const setlist = getActiveSetlist();
+  if (!setlist || setlist.songs.length === 0) return;
+
+  const currentIndex = setlist.songs.findIndex((s) => s.id === activeSongId);
+  const nextIndex =
+    currentIndex === -1
+      ? 0
+      : (currentIndex + delta + setlist.songs.length) % setlist.songs.length;
+
+  loadSongIntoMetronome(setlist.songs[nextIndex]);
+}
+
+prevSongBtn.addEventListener('click', () => stepActiveSong(-1));
+nextSongBtn.addEventListener('click', () => stepActiveSong(1));
+
+setlistSelectEl.addEventListener('change', () => {
+  activeSetlistId = setlistSelectEl.value;
+  activeSongId = null;
+  closeSongForm();
+  saveStateToStorage();
+  renderAllSetlistUI();
+});
+
+newSetlistBtn.addEventListener('click', () => {
+  const name = window.prompt('New setlist name:', `Gig Setlist ${setlists.length + 1}`);
+  if (!name || !name.trim()) return;
+
+  const newList = { id: generateId('set'), name: name.trim().slice(0, 60), songs: [] };
+  setlists.push(newList);
+  activeSetlistId = newList.id;
+  activeSongId = null;
+  saveStateToStorage();
+  renderAllSetlistUI();
+});
+
+renameSetlistBtn.addEventListener('click', () => {
+  const setlist = getActiveSetlist();
+  if (!setlist) return;
+  const name = window.prompt('Rename setlist:', setlist.name);
+  if (!name || !name.trim()) return;
+
+  setlist.name = name.trim().slice(0, 60);
+  saveStateToStorage();
+  renderSetlistSelect();
+});
+
+deleteSetlistBtn.addEventListener('click', () => {
+  const setlist = getActiveSetlist();
+  if (!setlist) return;
+  if (setlists.length <= 1) {
+    setBackupStatus('Keep at least one setlist (you can rename or clear it).');
+    return;
+  }
+  const confirmed = window.confirm(`Delete setlist "${setlist.name}" and its ${setlist.songs.length} song(s)?`);
+  if (!confirmed) return;
+
+  setlists = setlists.filter((s) => s.id !== setlist.id);
+  activeSetlistId = setlists[0].id;
+  activeSongId = null;
+  saveStateToStorage();
+  renderAllSetlistUI();
+});
+
+addSongBtn.addEventListener('click', () => openSongForm(null));
+
+updateActiveSongBtn.addEventListener('click', () => {
+  const setlist = getActiveSetlist();
+  if (!setlist || !activeSongId) return;
+  const song = setlist.songs.find((s) => s.id === activeSongId);
+  if (!song) return;
+
+  const oldSub = SUBDIV_LABELS[song.subdivision] || 'Quarter';
+  const newSub = SUBDIV_LABELS[currentSubdivision] || 'Quarter';
+  const confirmed = window.confirm(
+    `Overwrite "${song.title}"?\n\n` +
+      `Saved: ${song.bpm} BPM • ${song.meter} • ${oldSub}\n` +
+      `New:   ${bpm} BPM • ${currentMeter} • ${newSub} (plus current accents)`
+  );
+  if (!confirmed) return;
+
+  song.bpm = bpm;
+  song.meter = currentMeter;
+  song.subdivision = currentSubdivision;
+  song.beatStates = [...beatStates];
+  saveStateToStorage();
+  renderAllSetlistUI();
+  setBackupStatus(`Updated "${song.title}" with current tempo & accents.`);
+});
+
+songFormCancelBtn.addEventListener('click', closeSongForm);
+
+songFormEl.addEventListener('submit', (event) => {
+  event.preventDefault();
+  const setlist = getActiveSetlist();
+  if (!setlist) return;
+
+  const title = songTitleInputEl.value.trim();
+  const notes = songNotesInputEl.value.trim();
+  if (!title) return;
+
+  if (editingSongId) {
+    const existing = setlist.songs.find((s) => s.id === editingSongId);
+    if (existing) {
+      existing.title = title;
+      existing.notes = notes;
+    }
+  } else {
+    const newSong = sanitizeSong({
+      id: generateId('song'),
+      title,
+      bpm,
+      meter: currentMeter,
+      subdivision: currentSubdivision,
+      beatStates: [...beatStates],
+      notes,
+    });
+    setlist.songs.push(newSong);
+    activeSongId = newSong.id;
+  }
+
+  closeSongForm();
+  saveStateToStorage();
+  renderAllSetlistUI();
+});
+
+// --- JSON & CSV Export / Import ---
+
+function downloadTextFile(filename, content, mimeType) {
+  const blob = new Blob([content], { type: mimeType });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function todayStamp() {
+  return new Date().toISOString().slice(0, 10);
+}
+
+function escapeCsvCell(value) {
+  const str = String(value ?? '');
+  if (/[",\r\n]/.test(str)) {
+    return `"${str.replace(/"/g, '""')}"`;
+  }
+  return str;
+}
+
+function parseCsvRows(text) {
+  const rows = [];
+  let row = [];
+  let cell = '';
+  let inQuotes = false;
+
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    if (inQuotes) {
+      if (ch === '"' && text[i + 1] === '"') {
+        cell += '"';
+        i += 1;
+      } else if (ch === '"') {
+        inQuotes = false;
+      } else {
+        cell += ch;
+      }
+    } else if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === ',') {
+      row.push(cell);
+      cell = '';
+    } else if (ch === '\n' || ch === '\r') {
+      if (ch === '\r' && text[i + 1] === '\n') i += 1;
+      row.push(cell);
+      if (row.some((c) => c.trim() !== '')) rows.push(row);
+      row = [];
+      cell = '';
+    } else {
+      cell += ch;
+    }
+  }
+  row.push(cell);
+  if (row.some((c) => c.trim() !== '')) rows.push(row);
+  return rows;
+}
+
+exportJsonBtn.addEventListener('click', () => {
+  const backup = {
+    app: 'Stage Metronome',
+    version: 1,
+    exportedAt: new Date().toISOString(),
+    setlists,
+  };
+  const filename = `stage-metronome-backup-${todayStamp()}.json`;
+  downloadTextFile(filename, JSON.stringify(backup, null, 2), 'application/json');
+  setBackupStatus(`Exported all ${setlists.length} setlist(s) to ${filename}`);
+});
+
+exportCsvBtn.addEventListener('click', () => {
+  const setlist = getActiveSetlist();
+  if (!setlist) return;
+
+  const header = ['setlist', 'title', 'bpm', 'meter', 'subdivision', 'accents', 'notes'];
+  const lines = [header.join(',')];
+
+  setlist.songs.forEach((song) => {
+    lines.push(
+      [
+        setlist.name,
+        song.title,
+        song.bpm,
+        song.meter,
+        song.subdivision,
+        song.beatStates.join('|'),
+        song.notes,
+      ]
+        .map(escapeCsvCell)
+        .join(',')
+    );
+  });
+
+  const safeName = setlist.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'setlist';
+  const filename = `${safeName}-${todayStamp()}.csv`;
+  downloadTextFile(filename, lines.join('\n'), 'text/csv;charset=utf-8');
+  setBackupStatus(`Exported "${setlist.name}" (${setlist.songs.length} songs) to ${filename}`);
+});
+
+importFileBtn.addEventListener('click', () => {
+  importFileInputEl.value = '';
+  importFileInputEl.click();
+});
+
+importFileInputEl.addEventListener('change', (event) => {
+  const file = event.target.files[0];
+  if (!file) return;
+
+  const reader = new FileReader();
+  reader.onload = () => {
+    const content = String(reader.result || '');
+    const lowerName = file.name.toLowerCase();
+
+    try {
+      if (lowerName.endsWith('.json') || content.trim().startsWith('{') || content.trim().startsWith('[')) {
+        importJsonBackup(content);
+      } else {
+        importCsvBackup(content, file.name);
+      }
+    } catch (err) {
+      setBackupStatus(`Import failed: ${err.message}`);
+    }
+  };
+  reader.readAsText(file);
+});
+
+function importJsonBackup(text) {
+  const data = JSON.parse(text);
+  const incomingLists = Array.isArray(data) ? data : data.setlists;
+  if (!Array.isArray(incomingLists) || incomingLists.length === 0) {
+    throw new Error('No setlists found in JSON file.');
+  }
+
+  let addedSongs = 0;
+  incomingLists.forEach((rawList) => {
+    const songs = Array.isArray(rawList.songs) ? rawList.songs.map((s) => sanitizeSong({ ...s, id: generateId('song') })) : [];
+    addedSongs += songs.length;
+    setlists.push({
+      id: generateId('set'),
+      name: String(rawList.name || 'Imported Setlist').trim() || 'Imported Setlist',
+      songs,
+    });
+  });
+
+  activeSetlistId = setlists[setlists.length - 1].id;
+  activeSongId = null;
+  saveStateToStorage();
+  renderAllSetlistUI();
+  setBackupStatus(`Imported ${incomingLists.length} setlist(s) (${addedSongs} songs).`);
+}
+
+function importCsvBackup(text, filename) {
+  const rows = parseCsvRows(text);
+  if (rows.length < 2) {
+    throw new Error('CSV needs a header row and at least one song.');
+  }
+
+  const headers = rows[0].map((h) => h.trim().toLowerCase());
+  const col = (name) => headers.indexOf(name);
+  const titleIdx = col('title');
+  const bpmIdx = col('bpm');
+  if (titleIdx === -1 || bpmIdx === -1) {
+    throw new Error('CSV must include "title" and "bpm" columns.');
+  }
+
+  const setlistIdx = col('setlist');
+  const meterIdx = col('meter');
+  const subdivIdx = col('subdivision');
+  const accentsIdx = col('accents');
+  const notesIdx = col('notes');
+
+  const fallbackName = filename.replace(/\.csv$/i, '') || 'Imported CSV';
+  const grouped = new Map();
+
+  for (let i = 1; i < rows.length; i += 1) {
+    const r = rows[i];
+    const listName = (setlistIdx !== -1 && r[setlistIdx] ? r[setlistIdx].trim() : '') || fallbackName;
+    if (!grouped.has(listName)) grouped.set(listName, []);
+
+    const rawAccents = accentsIdx !== -1 && r[accentsIdx]
+      ? r[accentsIdx].split('|').map((s) => s.trim().toLowerCase())
+      : null;
+
+    grouped.get(listName).push(
+      sanitizeSong({
+        title: r[titleIdx],
+        bpm: r[bpmIdx],
+        meter: meterIdx !== -1 ? r[meterIdx]?.trim() : '4/4',
+        subdivision: subdivIdx !== -1 ? r[subdivIdx]?.trim().toLowerCase() : 'off',
+        beatStates: rawAccents,
+        notes: notesIdx !== -1 ? r[notesIdx] : '',
+      })
+    );
+  }
+
+  let totalSongs = 0;
+  grouped.forEach((songs, name) => {
+    totalSongs += songs.length;
+    setlists.push({ id: generateId('set'), name, songs });
+  });
+
+  activeSetlistId = setlists[setlists.length - 1].id;
+  activeSongId = null;
+  saveStateToStorage();
+  renderAllSetlistUI();
+  setBackupStatus(`Imported ${totalSongs} song(s) into ${grouped.size} setlist(s).`);
+}
+
+// --- Startup Initialization ---
+loadStateFromStorage();
+renderBeatPads();
+updateSliderFill();
+setVisualOffsetMs(Math.round(visualOffsetSec * 1000), false);
+
+// If a song was active before reload, restore its BPM, meter, accents, and subdivision
+const initialSetlist = getActiveSetlist();
+const initialSong = initialSetlist && initialSetlist.songs.find((s) => s.id === activeSongId);
+if (initialSong) {
+  loadSongIntoMetronome(initialSong);
+} else {
+  renderAllSetlistUI();
+}
+
+// Register offline Service Worker when served over HTTPS or localhost (skipped on file://)
+if ('serviceWorker' in navigator && window.location.protocol !== 'file:') {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('./sw.js').catch(() => {
+      // Safely ignore if offline registration is unavailable
+    });
+  });
+}

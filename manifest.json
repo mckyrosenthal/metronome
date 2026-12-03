@@ -1,0 +1,19 @@
+{
+  "name": "Stage Metronome",
+  "short_name": "Metronome",
+  "description": "Sample-accurate stage metronome and setlist manager for live gigs.",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#0c0e12",
+  "theme_color": "#0c0e12",
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
