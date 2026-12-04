@@ -939,7 +939,10 @@ function handleTapTempo() {
   }, 110);
 }
 
-tapBtn.addEventListener('click', handleTapTempo);
+tapBtn.addEventListener('pointerdown', (event) => {
+  event.preventDefault();
+  handleTapTempo();
+});
 
 // --- Dynamic Beat Pad Rendering, Meter & Subdivision Controls ---
 
@@ -1261,7 +1264,8 @@ btResetBtn.addEventListener('click', () => {
   setVisualOffsetMs(0);
 });
 
-btCalibrateBtn.addEventListener('click', () => {
+btCalibrateBtn.addEventListener('pointerdown', (event) => {
+  event.preventDefault();
   if (!isCalibratingBt) {
     if (!isPlaying) {
       startMetronome();
