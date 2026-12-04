@@ -22,7 +22,14 @@ const BT_KEEPALIVE_GAIN = 0.00003; // ~ -90 dB: completely inaudible, keeps Blue
 // localStorage persistence key
 const STORAGE_KEY = 'stage_metronome_data_v1';
 const VALID_THEMES = ['hardware', 'neon', 'minimal'];
-const VALID_SOUNDS = ['wood', 'stick', 'beep', 'cowbell'];
+const VALID_SOUNDS = ['classic', 'daw', 'mech', 'wood'];
+const SOUND_LABELS = {
+  classic: 'Classic',
+  daw: 'DAW',
+  mech: 'Mech',
+  wood: 'Wood',
+};
+const MASTER_DRIVE_GAIN = 2.2; // Hotter drive into fast limiter makes 100% loud & punchy without clipping
 
 // Supported gig meters and their default accent patterns
 const METERS = {
@@ -87,8 +94,9 @@ let currentSubStep = 0; // 0 = main beat; 1..stepsPerBeat-1 = subdivision tick
 
 let audioCtx = null;
 let masterGainNode = null;
+let limiterNode = null; // Fast DynamicsCompressorNode for loud, punchy, clip-free clicks
 let transportGainNode = null; // Fresh per play session so STOP silences any pre-buffered background clicks instantly
-let noiseBuffer = null; // Reusable white-noise buffer for Stick / Rim click transients
+let noiseBuffer = null; // Reusable white-noise buffer for acoustic percussive transients
 let bgAudioEl = null; // Silent looping HTML5 <audio> element to keep iOS audio session active on Lock Screen
 let nextNoteTime = 0.0; // Timestamp (in AudioContext seconds) of the next scheduled click
 let schedulerTimerId = null;
@@ -96,7 +104,7 @@ let schedulerTimerId = null;
 // --- Audio Output & Peripheral Flash State ---
 let masterVolume = 1.0; // 0.0 .. 1.0
 let isMuted = false;
-let currentSound = 'wood'; // 'wood' | 'stick' | 'beep' | 'cowbell'
+let currentSound = 'classic'; // 'classic' | 'daw' | 'mech' | 'wood'
 let bigFlashEnabled = false;
 
 // --- Visual Sync Queue ---
@@ -134,6 +142,9 @@ const stepButtons = document.querySelectorAll('.step-btn');
 const meterButtons = document.querySelectorAll('.meter-btn');
 const subdivButtons = document.querySelectorAll('.subdiv-btn');
 const soundButtons = document.querySelectorAll('.sound-btn');
+const rhythmToggleBtn = document.getElementById('rhythm-toggle-btn');
+const rhythmControlsEl = document.getElementById('rhythm-controls');
+const rhythmSummaryBadgeEl = document.getElementById('rhythm-summary-badge');
 const themeButtons = document.querySelectorAll('.theme-btn');
 const mobileTabButtons = document.querySelectorAll('.mobile-tab-btn');
 const mobileSetlistCountEl = document.getElementById('mobile-setlist-count');
@@ -211,10 +222,20 @@ function ensureAudioContext() {
   if (!audioCtx) {
     const AudioContextClass = window.AudioContext || window.webkitAudioContext;
     audioCtx = new AudioContextClass();
+
+    // Fast studio limiter so hotter click drive sounds loud & punchy without harsh clipping
+    limiterNode = audioCtx.createDynamicsCompressor();
+    limiterNode.threshold.setValueAtTime(-4, audioCtx.currentTime);
+    limiterNode.knee.setValueAtTime(6, audioCtx.currentTime);
+    limiterNode.ratio.setValueAtTime(12, audioCtx.currentTime);
+    limiterNode.attack.setValueAtTime(0.001, audioCtx.currentTime);
+    limiterNode.release.setValueAtTime(0.05, audioCtx.currentTime);
+    limiterNode.connect(audioCtx.destination);
+
     masterGainNode = audioCtx.createGain();
-    const initialGain = isMuted ? 0.0 : masterVolume;
+    const initialGain = isMuted ? 0.0 : masterVolume * MASTER_DRIVE_GAIN;
     masterGainNode.gain.setValueAtTime(initialGain, audioCtx.currentTime);
-    masterGainNode.connect(audioCtx.destination);
+    masterGainNode.connect(limiterNode);
   }
 
   // On iOS 17+, setting audioSession to 'playback' allows sound even if the hardware Silent switch is on.
@@ -233,7 +254,7 @@ function ensureAudioContext() {
 
 function applyMasterGain() {
   if (!masterGainNode || !audioCtx) return;
-  const target = isMuted ? 0.0 : masterVolume;
+  const target = isMuted ? 0.0 : masterVolume * MASTER_DRIVE_GAIN;
   // Smooth 10 ms time-constant prevents audible pops when dragging volume or muting live
   masterGainNode.gain.setTargetAtTime(target, audioCtx.currentTime, 0.01);
 }
@@ -342,20 +363,20 @@ function updateMediaSession() {
 function scheduleClick(time, beatKind) {
   if (beatKind === 'mute' || !transportGainNode) return;
 
-  if (currentSound === 'stick') {
-    scheduleStickClick(time, beatKind);
+  if (currentSound === 'daw') {
+    scheduleDawClick(time, beatKind);
     return;
   }
-  if (currentSound === 'beep') {
-    scheduleBeepClick(time, beatKind);
+  if (currentSound === 'mech') {
+    scheduleMechanicalClick(time, beatKind);
     return;
   }
-  if (currentSound === 'cowbell') {
-    scheduleCowbellClick(time, beatKind);
+  if (currentSound === 'wood') {
+    scheduleWoodblockClick(time, beatKind);
     return;
   }
 
-  // Default: 'wood' (triangle woodblock)
+  // Default: 'classic' (our original crisp triangle click)
   const profile = CLICK_PROFILES[beatKind];
   if (!profile) return;
 
@@ -376,107 +397,127 @@ function scheduleClick(time, beatKind) {
   osc.stop(time + profile.stopSec);
 }
 
-function scheduleStickClick(time, beatKind) {
+/**
+ * DAW Click (Ableton / Pro Tools style): sharp 1.5 ms impulse + pitch-dropped percussive pop.
+ */
+function scheduleDawClick(time, beatKind) {
   const cfg =
     beatKind === 'accent'
-      ? { filterHz: 3000, bodyStart: 1900, bodyEnd: 950, gain: 1.0, decay: 0.022 }
+      ? { startHz: 2600, endHz: 1300, gain: 1.0, decay: 0.022 }
       : beatKind === 'subdivision'
-      ? { filterHz: 1800, bodyStart: 1100, bodyEnd: 600, gain: 0.35, decay: 0.015 }
-      : { filterHz: 2300, bodyStart: 1450, bodyEnd: 720, gain: 0.72, decay: 0.018 };
-
-  // Layer 1: Crisp bandpass-filtered wooden noise snap
-  const noiseSrc = audioCtx.createBufferSource();
-  noiseSrc.buffer = ensureNoiseBuffer();
-  const bandpass = audioCtx.createBiquadFilter();
-  bandpass.type = 'bandpass';
-  bandpass.frequency.setValueAtTime(cfg.filterHz, time);
-  bandpass.Q.setValueAtTime(2.6, time);
-
-  const noiseGain = audioCtx.createGain();
-  noiseGain.gain.setValueAtTime(0.001, time);
-  noiseGain.gain.linearRampToValueAtTime(cfg.gain, time + 0.001);
-  noiseGain.gain.exponentialRampToValueAtTime(0.001, time + cfg.decay);
-
-  noiseSrc.connect(bandpass);
-  bandpass.connect(noiseGain);
-  noiseGain.connect(transportGainNode);
-  noiseSrc.start(time);
-  noiseSrc.stop(time + cfg.decay + 0.005);
-
-  // Layer 2: Tight pitched stick body pop
-  const osc = audioCtx.createOscillator();
-  const bodyGain = audioCtx.createGain();
-  osc.type = 'triangle';
-  osc.frequency.setValueAtTime(cfg.bodyStart, time);
-  osc.frequency.exponentialRampToValueAtTime(cfg.bodyEnd, time + 0.012);
-
-  bodyGain.gain.setValueAtTime(0.001, time);
-  bodyGain.gain.linearRampToValueAtTime(cfg.gain * 0.65, time + 0.0015);
-  bodyGain.gain.exponentialRampToValueAtTime(0.001, time + cfg.decay);
-
-  osc.connect(bodyGain);
-  bodyGain.connect(transportGainNode);
-  osc.start(time);
-  osc.stop(time + cfg.decay + 0.005);
-}
-
-function scheduleBeepClick(time, beatKind) {
-  const cfg =
-    beatKind === 'accent'
-      ? { freq: 1760, gain: 0.9, decay: 0.036 }
-      : beatKind === 'subdivision'
-      ? { freq: 660, gain: 0.28, decay: 0.022 }
-      : { freq: 880, gain: 0.62, decay: 0.030 };
+      ? { startHz: 1200, endHz: 700, gain: 0.34, decay: 0.014 }
+      : { startHz: 1750, endHz: 900, gain: 0.72, decay: 0.018 };
 
   const osc = audioCtx.createOscillator();
   const gainNode = audioCtx.createGain();
   osc.type = 'sine';
-  osc.frequency.setValueAtTime(cfg.freq, time);
+  osc.frequency.setValueAtTime(cfg.startHz, time);
+  osc.frequency.exponentialRampToValueAtTime(cfg.endHz, time + 0.009);
 
   gainNode.gain.setValueAtTime(0.001, time);
-  gainNode.gain.linearRampToValueAtTime(cfg.gain, time + 0.002);
+  gainNode.gain.linearRampToValueAtTime(cfg.gain, time + 0.0012);
   gainNode.gain.exponentialRampToValueAtTime(0.001, time + cfg.decay);
 
   osc.connect(gainNode);
   gainNode.connect(transportGainNode);
   osc.start(time);
-  osc.stop(time + cfg.decay + 0.006);
+  osc.stop(time + cfg.decay + 0.005);
+
+  // Subtle crisp 3 ms attack transient
+  const snap = audioCtx.createBufferSource();
+  snap.buffer = ensureNoiseBuffer();
+  const hp = audioCtx.createBiquadFilter();
+  hp.type = 'highpass';
+  hp.frequency.setValueAtTime(2200, time);
+  const snapGain = audioCtx.createGain();
+  snapGain.gain.setValueAtTime(0.001, time);
+  snapGain.gain.linearRampToValueAtTime(cfg.gain * 0.35, time + 0.0008);
+  snapGain.gain.exponentialRampToValueAtTime(0.001, time + 0.006);
+
+  snap.connect(hp);
+  hp.connect(snapGain);
+  snapGain.connect(transportGainNode);
+  snap.start(time);
+  snap.stop(time + 0.009);
 }
 
-function scheduleCowbellClick(time, beatKind) {
+/**
+ * Mechanical Pendulum Tick (Wittner style): dry, ultra-short 10 ms dual-resonant wood impulse.
+ */
+function scheduleMechanicalClick(time, beatKind) {
   const cfg =
     beatKind === 'accent'
-      ? { f1: 640, f2: 950, filterHz: 920, gain: 0.85, decay: 0.065 }
+      ? { f1: 1180, f2: 3100, gain: 1.0, decay: 0.013 }
       : beatKind === 'subdivision'
-      ? { f1: 480, f2: 710, filterHz: 680, gain: 0.26, decay: 0.035 }
-      : { f1: 540, f2: 800, filterHz: 780, gain: 0.58, decay: 0.052 };
+      ? { f1: 780, f2: 1900, gain: 0.34, decay: 0.009 }
+      : { f1: 900, f2: 2350, gain: 0.72, decay: 0.011 };
+
+  const src = audioCtx.createBufferSource();
+  src.buffer = ensureNoiseBuffer();
+
+  const bp1 = audioCtx.createBiquadFilter();
+  bp1.type = 'bandpass';
+  bp1.frequency.setValueAtTime(cfg.f1, time);
+  bp1.Q.setValueAtTime(5.0, time);
+
+  const bp2 = audioCtx.createBiquadFilter();
+  bp2.type = 'bandpass';
+  bp2.frequency.setValueAtTime(cfg.f2, time);
+  bp2.Q.setValueAtTime(4.0, time);
+
+  const env = audioCtx.createGain();
+  env.gain.setValueAtTime(0.001, time);
+  env.gain.linearRampToValueAtTime(cfg.gain * 1.4, time + 0.0008);
+  env.gain.exponentialRampToValueAtTime(0.001, time + cfg.decay);
+
+  src.connect(bp1);
+  src.connect(bp2);
+  bp1.connect(env);
+  bp2.connect(env);
+  env.connect(transportGainNode);
+
+  src.start(time);
+  src.stop(time + cfg.decay + 0.005);
+}
+
+/**
+ * Acoustic Woodblock / Clave: hollow resonant wood chamber with harmonic overtone + mallet strike.
+ */
+function scheduleWoodblockClick(time, beatKind) {
+  const cfg =
+    beatKind === 'accent'
+      ? { f1: 1140, f2: 2290, gain: 0.95, decay: 0.036 }
+      : beatKind === 'subdivision'
+      ? { f1: 720, f2: 1450, gain: 0.30, decay: 0.022 }
+      : { f1: 860, f2: 1730, gain: 0.68, decay: 0.030 };
 
   const osc1 = audioCtx.createOscillator();
   const osc2 = audioCtx.createOscillator();
-  osc1.type = 'square';
-  osc2.type = 'square';
+  osc1.type = 'sine';
+  osc2.type = 'sine';
   osc1.frequency.setValueAtTime(cfg.f1, time);
+  osc1.frequency.exponentialRampToValueAtTime(cfg.f1 * 0.92, time + cfg.decay);
   osc2.frequency.setValueAtTime(cfg.f2, time);
 
-  const bandpass = audioCtx.createBiquadFilter();
-  bandpass.type = 'bandpass';
-  bandpass.frequency.setValueAtTime(cfg.filterHz, time);
-  bandpass.Q.setValueAtTime(2.8, time);
+  const g1 = audioCtx.createGain();
+  g1.gain.setValueAtTime(0.001, time);
+  g1.gain.linearRampToValueAtTime(cfg.gain, time + 0.0015);
+  g1.gain.exponentialRampToValueAtTime(0.001, time + cfg.decay);
 
-  const gainNode = audioCtx.createGain();
-  gainNode.gain.setValueAtTime(0.001, time);
-  gainNode.gain.linearRampToValueAtTime(cfg.gain, time + 0.002);
-  gainNode.gain.exponentialRampToValueAtTime(0.001, time + cfg.decay);
+  const g2 = audioCtx.createGain();
+  g2.gain.setValueAtTime(0.001, time);
+  g2.gain.linearRampToValueAtTime(cfg.gain * 0.38, time + 0.001);
+  g2.gain.exponentialRampToValueAtTime(0.001, time + cfg.decay * 0.55);
 
-  osc1.connect(bandpass);
-  osc2.connect(bandpass);
-  bandpass.connect(gainNode);
-  gainNode.connect(transportGainNode);
+  osc1.connect(g1);
+  osc2.connect(g2);
+  g1.connect(transportGainNode);
+  g2.connect(transportGainNode);
 
   osc1.start(time);
   osc2.start(time);
-  osc1.stop(time + cfg.decay + 0.008);
-  osc2.stop(time + cfg.decay + 0.008);
+  osc1.stop(time + cfg.decay + 0.006);
+  osc2.stop(time + cfg.decay + 0.006);
 }
 
 /**
@@ -895,6 +936,7 @@ function setMeter(meterKey) {
   });
 
   renderBeatPads();
+  updateRhythmSummary();
 }
 
 function setSubdivision(subdivKey) {
@@ -908,7 +950,21 @@ function setSubdivision(subdivKey) {
   subdivButtons.forEach((btn) => {
     btn.classList.toggle('is-active', btn.dataset.subdiv === subdivKey);
   });
+  updateRhythmSummary();
 }
+
+function updateRhythmSummary() {
+  if (!rhythmSummaryBadgeEl) return;
+  const subLabel = currentSubdivision === 'off' ? 'Off' : (SUBDIV_LABELS[currentSubdivision] || currentSubdivision);
+  const soundLabel = SOUND_LABELS[currentSound] || 'Classic';
+  rhythmSummaryBadgeEl.textContent = `${currentMeter} • ${subLabel} • ${soundLabel}`;
+}
+
+rhythmToggleBtn.addEventListener('click', () => {
+  const willOpen = rhythmControlsEl.hidden;
+  rhythmControlsEl.hidden = !willOpen;
+  rhythmToggleBtn.setAttribute('aria-expanded', String(willOpen));
+});
 
 meterButtons.forEach((btn) => {
   btn.addEventListener('click', () => setMeter(btn.dataset.meter));
@@ -921,11 +977,12 @@ subdivButtons.forEach((btn) => {
 // --- Click Sound, Master Volume, Mute & Big Flash Controls ---
 
 function setSound(soundKey, shouldPersist = true) {
-  if (!VALID_SOUNDS.includes(soundKey)) return;
-  currentSound = soundKey;
+  const normalized = VALID_SOUNDS.includes(soundKey) ? soundKey : 'classic';
+  currentSound = normalized;
   soundButtons.forEach((btn) => {
-    btn.classList.toggle('is-active', btn.dataset.sound === soundKey);
+    btn.classList.toggle('is-active', btn.dataset.sound === normalized);
   });
+  updateRhythmSummary();
   if (shouldPersist) saveStateToStorage();
 }
 
@@ -1929,6 +1986,7 @@ updateSliderFill();
 setVisualOffsetMs(Math.round(visualOffsetSec * 1000), false);
 volumeSliderEl.style.setProperty('--vol-slider-pct', `${Math.round(masterVolume * 100)}%`);
 updateMuteUI();
+updateRhythmSummary();
 
 // If a song was active before reload, restore its BPM, meter, accents, and subdivision
 const initialSetlist = getActiveSetlist();

@@ -106,34 +106,50 @@
             </div>
           </div>
 
-          <div class="rhythm-controls">
-            <div class="rhythm-row">
-              <span class="rhythm-label">Meter</span>
-              <div class="pill-group" role="group" aria-label="Time Signature">
-                <button type="button" class="pill-btn meter-btn is-active" data-meter="4/4">4/4</button>
-                <button type="button" class="pill-btn meter-btn" data-meter="3/4">3/4</button>
-                <button type="button" class="pill-btn meter-btn" data-meter="6/8">6/8</button>
-              </div>
-            </div>
+          <div class="rhythm-accordion">
+            <button
+              type="button"
+              id="rhythm-toggle-btn"
+              class="rhythm-toggle-btn"
+              aria-expanded="false"
+              aria-controls="rhythm-controls"
+            >
+              <span class="rhythm-toggle-label">Rhythm &amp; Sound</span>
+              <span class="rhythm-toggle-right">
+                <span id="rhythm-summary-badge" class="bt-status-badge">4/4 &bull; Off &bull; Classic</span>
+                <span class="bt-chevron" aria-hidden="true">&#9662;</span>
+              </span>
+            </button>
 
-            <div class="rhythm-row">
-              <span class="rhythm-label">Subdiv</span>
-              <div class="pill-group" role="group" aria-label="Subdivision">
-                <button type="button" class="pill-btn subdiv-btn is-active" data-subdiv="off">Off</button>
-                <button type="button" class="pill-btn subdiv-btn" data-subdiv="eighths">8ths</button>
-                <button type="button" class="pill-btn subdiv-btn" data-subdiv="triplets">Trip</button>
-                <button type="button" class="pill-btn subdiv-btn" data-subdiv="sixteenths">16ths</button>
-                <button type="button" class="pill-btn subdiv-btn" data-subdiv="shuffle">Shuffle</button>
+            <div id="rhythm-controls" class="rhythm-controls" hidden>
+              <div class="rhythm-row">
+                <span class="rhythm-label">Meter</span>
+                <div class="pill-group" role="group" aria-label="Time Signature">
+                  <button type="button" class="pill-btn meter-btn is-active" data-meter="4/4">4/4</button>
+                  <button type="button" class="pill-btn meter-btn" data-meter="3/4">3/4</button>
+                  <button type="button" class="pill-btn meter-btn" data-meter="6/8">6/8</button>
+                </div>
               </div>
-            </div>
 
-            <div class="rhythm-row">
-              <span class="rhythm-label">Sound</span>
-              <div class="pill-group" role="group" aria-label="Click Sound">
-                <button type="button" class="pill-btn sound-btn is-active" data-sound="wood">Wood</button>
-                <button type="button" class="pill-btn sound-btn" data-sound="stick">Stick</button>
-                <button type="button" class="pill-btn sound-btn" data-sound="beep">Beep</button>
-                <button type="button" class="pill-btn sound-btn" data-sound="cowbell">Cowbell</button>
+              <div class="rhythm-row">
+                <span class="rhythm-label">Subdiv</span>
+                <div class="pill-group" role="group" aria-label="Subdivision">
+                  <button type="button" class="pill-btn subdiv-btn is-active" data-subdiv="off">Off</button>
+                  <button type="button" class="pill-btn subdiv-btn" data-subdiv="eighths">8ths</button>
+                  <button type="button" class="pill-btn subdiv-btn" data-subdiv="triplets">Trip</button>
+                  <button type="button" class="pill-btn subdiv-btn" data-subdiv="sixteenths">16ths</button>
+                  <button type="button" class="pill-btn subdiv-btn" data-subdiv="shuffle">Shuffle</button>
+                </div>
+              </div>
+
+              <div class="rhythm-row">
+                <span class="rhythm-label">Sound</span>
+                <div class="pill-group" role="group" aria-label="Click Sound">
+                  <button type="button" class="pill-btn sound-btn is-active" data-sound="classic">Classic</button>
+                  <button type="button" class="pill-btn sound-btn" data-sound="daw">DAW</button>
+                  <button type="button" class="pill-btn sound-btn" data-sound="mech">Mech</button>
+                  <button type="button" class="pill-btn sound-btn" data-sound="wood">Wood</button>
+                </div>
               </div>
             </div>
           </div>

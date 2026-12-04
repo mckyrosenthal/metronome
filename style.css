@@ -462,14 +462,61 @@ body {
   font-weight: 700;
 }
 
-/* --- Meter & Subdivision Selector Rows --- */
+/* --- Collapsible Rhythm & Sound Drawer --- */
+.rhythm-accordion {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.rhythm-toggle-btn {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  background-color: var(--switcher-bg);
+  border: 1px solid var(--border-subtle);
+  border-radius: 12px;
+  color: var(--text-muted);
+  font-family: inherit;
+  font-size: 0.85rem;
+  font-weight: 700;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: border-color 0.15s ease, color 0.15s ease;
+}
+
+.rhythm-toggle-btn:hover,
+.rhythm-toggle-btn[aria-expanded="true"] {
+  border-color: var(--slider-fill);
+  color: var(--text-primary);
+}
+
+.rhythm-toggle-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.rhythm-toggle-btn[aria-expanded="true"] .bt-chevron {
+  transform: rotate(180deg);
+}
+
 .rhythm-controls {
   width: 100%;
   display: flex;
   flex-direction: column;
   gap: 10px;
-  padding-top: 14px;
-  border-top: 1px solid var(--border-subtle);
+  padding-top: 4px;
+}
+
+.rhythm-controls[hidden] {
+  display: none;
 }
 
 .rhythm-row {
@@ -744,6 +791,7 @@ body[data-stage-mode="true"] .beats-hint,
 body[data-stage-mode="true"] .bpm-hint,
 body[data-stage-mode="true"] .slider-wrapper,
 body[data-stage-mode="true"] .step-buttons,
+body[data-stage-mode="true"] .rhythm-accordion,
 body[data-stage-mode="true"] .rhythm-controls,
 body[data-stage-mode="true"] .bluetooth-section,
 body[data-stage-mode="true"] .tap-btn {
@@ -789,12 +837,15 @@ body[data-stage-mode="true"] .now-playing-notes {
 }
 
 body[data-stage-mode="true"] .beat-pad {
-  max-width: 152px;
-  min-height: 120px;
+  max-width: 148px;
+}
+
+body[data-stage-mode="true"][data-theme="minimal"] .beat-pad {
+  min-height: 126px;
 }
 
 body[data-stage-mode="true"] .beat-number {
-  font-size: 2.6rem !important;
+  font-size: 2.3rem !important;
 }
 
 body[data-stage-mode="true"] .tempo-section {
@@ -864,6 +915,9 @@ body[data-stage-mode="true"] .stage-bar {
 
   body[data-stage-mode="true"] .beat-pad {
     max-width: 164px;
+  }
+
+  body[data-stage-mode="true"][data-theme="minimal"] .beat-pad {
     min-height: 132px;
   }
 
