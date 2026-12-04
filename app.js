@@ -22,6 +22,7 @@ const BT_KEEPALIVE_GAIN = 0.00003; // ~ -90 dB: completely inaudible, keeps Blue
 // localStorage persistence key
 const STORAGE_KEY = 'stage_metronome_data_v1';
 const VALID_THEMES = ['hardware', 'neon', 'minimal'];
+const VALID_SOUNDS = ['wood', 'stick', 'beep', 'cowbell'];
 
 // Supported gig meters and their default accent patterns
 const METERS = {
@@ -87,9 +88,16 @@ let currentSubStep = 0; // 0 = main beat; 1..stepsPerBeat-1 = subdivision tick
 let audioCtx = null;
 let masterGainNode = null;
 let transportGainNode = null; // Fresh per play session so STOP silences any pre-buffered background clicks instantly
+let noiseBuffer = null; // Reusable white-noise buffer for Stick / Rim click transients
 let bgAudioEl = null; // Silent looping HTML5 <audio> element to keep iOS audio session active on Lock Screen
 let nextNoteTime = 0.0; // Timestamp (in AudioContext seconds) of the next scheduled click
 let schedulerTimerId = null;
+
+// --- Audio Output & Peripheral Flash State ---
+let masterVolume = 1.0; // 0.0 .. 1.0
+let isMuted = false;
+let currentSound = 'wood'; // 'wood' | 'stick' | 'beep' | 'cowbell'
+let bigFlashEnabled = false;
 
 // --- Visual Sync Queue ---
 // Holds upcoming { beatIndex, time } entries so the screen flashes on the exact audio clock timestamp
@@ -125,9 +133,17 @@ const tapBtn = document.getElementById('tap-btn');
 const stepButtons = document.querySelectorAll('.step-btn');
 const meterButtons = document.querySelectorAll('.meter-btn');
 const subdivButtons = document.querySelectorAll('.subdiv-btn');
+const soundButtons = document.querySelectorAll('.sound-btn');
 const themeButtons = document.querySelectorAll('.theme-btn');
 const mobileTabButtons = document.querySelectorAll('.mobile-tab-btn');
 const mobileSetlistCountEl = document.getElementById('mobile-setlist-count');
+
+const muteBtn = document.getElementById('mute-btn');
+const muteIconEl = document.getElementById('mute-icon');
+const muteLabelEl = document.getElementById('mute-label');
+const volumeSliderEl = document.getElementById('volume-slider');
+const bigFlashBtn = document.getElementById('big-flash-btn');
+const stageFlashOverlayEl = document.getElementById('stage-flash-overlay');
 let beatPads = []; // Dynamically populated by renderBeatPads() whenever meter changes
 
 const btToggleBtn = document.getElementById('bt-toggle-btn');
@@ -194,7 +210,8 @@ function ensureAudioContext() {
     const AudioContextClass = window.AudioContext || window.webkitAudioContext;
     audioCtx = new AudioContextClass();
     masterGainNode = audioCtx.createGain();
-    masterGainNode.gain.setValueAtTime(1.0, audioCtx.currentTime);
+    const initialGain = isMuted ? 0.0 : masterVolume;
+    masterGainNode.gain.setValueAtTime(initialGain, audioCtx.currentTime);
     masterGainNode.connect(audioCtx.destination);
   }
 
@@ -210,6 +227,25 @@ function ensureAudioContext() {
   if (audioCtx.state === 'suspended') {
     audioCtx.resume();
   }
+}
+
+function applyMasterGain() {
+  if (!masterGainNode || !audioCtx) return;
+  const target = isMuted ? 0.0 : masterVolume;
+  // Smooth 10 ms time-constant prevents audible pops when dragging volume or muting live
+  masterGainNode.gain.setTargetAtTime(target, audioCtx.currentTime, 0.01);
+}
+
+function ensureNoiseBuffer() {
+  if (noiseBuffer || !audioCtx) return noiseBuffer;
+  const length = Math.floor(audioCtx.sampleRate * 0.08);
+  const buffer = audioCtx.createBuffer(1, length, audioCtx.sampleRate);
+  const data = buffer.getChannelData(0);
+  for (let i = 0; i < length; i += 1) {
+    data[i] = Math.random() * 2 - 1;
+  }
+  noiseBuffer = buffer;
+  return noiseBuffer;
 }
 
 /**
@@ -298,10 +334,28 @@ function updateMediaSession() {
 }
 
 /**
- * Schedules a single percussive click at hardware timestamp `time` using the given sound `profile`.
+ * Schedules a single percussive click at hardware timestamp `time` for `beatKind`
+ * ('accent' | 'normal' | 'subdivision' | 'mute') using the currently selected `currentSound`.
  */
-function scheduleClick(time, profile) {
-  if (!profile || !transportGainNode) return; // Muted beat or stopped transport
+function scheduleClick(time, beatKind) {
+  if (beatKind === 'mute' || !transportGainNode) return;
+
+  if (currentSound === 'stick') {
+    scheduleStickClick(time, beatKind);
+    return;
+  }
+  if (currentSound === 'beep') {
+    scheduleBeepClick(time, beatKind);
+    return;
+  }
+  if (currentSound === 'cowbell') {
+    scheduleCowbellClick(time, beatKind);
+    return;
+  }
+
+  // Default: 'wood' (triangle woodblock)
+  const profile = CLICK_PROFILES[beatKind];
+  if (!profile) return;
 
   const osc = audioCtx.createOscillator();
   const gainNode = audioCtx.createGain();
@@ -318,6 +372,109 @@ function scheduleClick(time, profile) {
 
   osc.start(time);
   osc.stop(time + profile.stopSec);
+}
+
+function scheduleStickClick(time, beatKind) {
+  const cfg =
+    beatKind === 'accent'
+      ? { filterHz: 3000, bodyStart: 1900, bodyEnd: 950, gain: 1.0, decay: 0.022 }
+      : beatKind === 'subdivision'
+      ? { filterHz: 1800, bodyStart: 1100, bodyEnd: 600, gain: 0.35, decay: 0.015 }
+      : { filterHz: 2300, bodyStart: 1450, bodyEnd: 720, gain: 0.72, decay: 0.018 };
+
+  // Layer 1: Crisp bandpass-filtered wooden noise snap
+  const noiseSrc = audioCtx.createBufferSource();
+  noiseSrc.buffer = ensureNoiseBuffer();
+  const bandpass = audioCtx.createBiquadFilter();
+  bandpass.type = 'bandpass';
+  bandpass.frequency.setValueAtTime(cfg.filterHz, time);
+  bandpass.Q.setValueAtTime(2.6, time);
+
+  const noiseGain = audioCtx.createGain();
+  noiseGain.gain.setValueAtTime(0.001, time);
+  noiseGain.gain.linearRampToValueAtTime(cfg.gain, time + 0.001);
+  noiseGain.gain.exponentialRampToValueAtTime(0.001, time + cfg.decay);
+
+  noiseSrc.connect(bandpass);
+  bandpass.connect(noiseGain);
+  noiseGain.connect(transportGainNode);
+  noiseSrc.start(time);
+  noiseSrc.stop(time + cfg.decay + 0.005);
+
+  // Layer 2: Tight pitched stick body pop
+  const osc = audioCtx.createOscillator();
+  const bodyGain = audioCtx.createGain();
+  osc.type = 'triangle';
+  osc.frequency.setValueAtTime(cfg.bodyStart, time);
+  osc.frequency.exponentialRampToValueAtTime(cfg.bodyEnd, time + 0.012);
+
+  bodyGain.gain.setValueAtTime(0.001, time);
+  bodyGain.gain.linearRampToValueAtTime(cfg.gain * 0.65, time + 0.0015);
+  bodyGain.gain.exponentialRampToValueAtTime(0.001, time + cfg.decay);
+
+  osc.connect(bodyGain);
+  bodyGain.connect(transportGainNode);
+  osc.start(time);
+  osc.stop(time + cfg.decay + 0.005);
+}
+
+function scheduleBeepClick(time, beatKind) {
+  const cfg =
+    beatKind === 'accent'
+      ? { freq: 1760, gain: 0.9, decay: 0.036 }
+      : beatKind === 'subdivision'
+      ? { freq: 660, gain: 0.28, decay: 0.022 }
+      : { freq: 880, gain: 0.62, decay: 0.030 };
+
+  const osc = audioCtx.createOscillator();
+  const gainNode = audioCtx.createGain();
+  osc.type = 'sine';
+  osc.frequency.setValueAtTime(cfg.freq, time);
+
+  gainNode.gain.setValueAtTime(0.001, time);
+  gainNode.gain.linearRampToValueAtTime(cfg.gain, time + 0.002);
+  gainNode.gain.exponentialRampToValueAtTime(0.001, time + cfg.decay);
+
+  osc.connect(gainNode);
+  gainNode.connect(transportGainNode);
+  osc.start(time);
+  osc.stop(time + cfg.decay + 0.006);
+}
+
+function scheduleCowbellClick(time, beatKind) {
+  const cfg =
+    beatKind === 'accent'
+      ? { f1: 640, f2: 950, filterHz: 920, gain: 0.85, decay: 0.065 }
+      : beatKind === 'subdivision'
+      ? { f1: 480, f2: 710, filterHz: 680, gain: 0.26, decay: 0.035 }
+      : { f1: 540, f2: 800, filterHz: 780, gain: 0.58, decay: 0.052 };
+
+  const osc1 = audioCtx.createOscillator();
+  const osc2 = audioCtx.createOscillator();
+  osc1.type = 'square';
+  osc2.type = 'square';
+  osc1.frequency.setValueAtTime(cfg.f1, time);
+  osc2.frequency.setValueAtTime(cfg.f2, time);
+
+  const bandpass = audioCtx.createBiquadFilter();
+  bandpass.type = 'bandpass';
+  bandpass.frequency.setValueAtTime(cfg.filterHz, time);
+  bandpass.Q.setValueAtTime(2.8, time);
+
+  const gainNode = audioCtx.createGain();
+  gainNode.gain.setValueAtTime(0.001, time);
+  gainNode.gain.linearRampToValueAtTime(cfg.gain, time + 0.002);
+  gainNode.gain.exponentialRampToValueAtTime(0.001, time + cfg.decay);
+
+  osc1.connect(bandpass);
+  osc2.connect(bandpass);
+  bandpass.connect(gainNode);
+  gainNode.connect(transportGainNode);
+
+  osc1.start(time);
+  osc2.start(time);
+  osc1.stop(time + cfg.decay + 0.008);
+  osc2.stop(time + cfg.decay + 0.008);
 }
 
 /**
@@ -354,9 +511,7 @@ function schedulePendingBeats() {
   while (nextNoteTime < audioCtx.currentTime + aheadSec) {
     if (currentSubStep === 0) {
       const stateName = beatStates[currentBeat];
-      const profile = CLICK_PROFILES[stateName];
-
-      scheduleClick(nextNoteTime, profile);
+      scheduleClick(nextNoteTime, stateName);
 
       // Record exact hardware timestamp for Bluetooth phase-lag calibration (main beats only)
       recentScheduledBeatTimes.push(nextNoteTime);
@@ -367,6 +522,7 @@ function schedulePendingBeats() {
       // Push beat timestamp onto the visual queue so only main beats flash the beat pads
       visualBeatQueue.push({
         beatIndex: currentBeat,
+        state: stateName,
         time: nextNoteTime,
       });
       if (visualBeatQueue.length > 64) {
@@ -375,7 +531,7 @@ function schedulePendingBeats() {
     } else {
       const subConfig = SUBDIVISIONS[currentSubdivision];
       if (subConfig.activeSubSteps.includes(currentSubStep)) {
-        scheduleClick(nextNoteTime, CLICK_PROFILES.subdivision);
+        scheduleClick(nextNoteTime, 'subdivision');
       }
     }
 
@@ -400,6 +556,7 @@ function clearActiveBeatHighlight() {
     beatPads[activeVisualBeat].classList.remove('is-active');
   }
   activeVisualBeat = -1;
+  stageFlashOverlayEl.classList.remove('flash-accent', 'flash-normal', 'flash-mute');
 }
 
 /**
@@ -422,6 +579,11 @@ function drawVisuals() {
     if (beatEvent.beatIndex < beatPads.length) {
       activeVisualBeat = beatEvent.beatIndex;
       beatPads[activeVisualBeat].classList.add('is-active');
+    }
+
+    if (bigFlashEnabled) {
+      const flashKind = beatEvent.state || beatStates[beatEvent.beatIndex] || 'normal';
+      stageFlashOverlayEl.classList.add(`flash-${flashKind}`);
     }
 
     // Strobe duration: max 180 ms at slow/medium tempos, or 60% of a beat at very fast tempos
@@ -754,6 +916,78 @@ subdivButtons.forEach((btn) => {
   btn.addEventListener('click', () => setSubdivision(btn.dataset.subdiv));
 });
 
+// --- Click Sound, Master Volume, Mute & Big Flash Controls ---
+
+function setSound(soundKey, shouldPersist = true) {
+  if (!VALID_SOUNDS.includes(soundKey)) return;
+  currentSound = soundKey;
+  soundButtons.forEach((btn) => {
+    btn.classList.toggle('is-active', btn.dataset.sound === soundKey);
+  });
+  if (shouldPersist) saveStateToStorage();
+}
+
+function setMasterVolumePct(pct, shouldPersist = true) {
+  const clamped = Math.min(100, Math.max(0, Math.round(pct)));
+  masterVolume = clamped / 100.0;
+  volumeSliderEl.value = String(clamped);
+  volumeSliderEl.style.setProperty('--vol-slider-pct', `${clamped}%`);
+
+  if (clamped > 0 && isMuted) {
+    isMuted = false;
+    updateMuteUI();
+  }
+  applyMasterGain();
+  if (shouldPersist) saveStateToStorage();
+}
+
+function updateMuteUI() {
+  const effectivelyMuted = isMuted || masterVolume === 0;
+  muteBtn.classList.toggle('is-muted', effectivelyMuted);
+  muteBtn.setAttribute('aria-pressed', String(effectivelyMuted));
+  muteIconEl.textContent = effectivelyMuted ? '\uD83D\uDD07' : '\uD83D\uDD0A';
+  muteLabelEl.textContent = effectivelyMuted ? 'Muted' : 'Audio';
+  volumeSliderEl.classList.toggle('is-muted-track', effectivelyMuted);
+}
+
+function setMuted(muted, shouldPersist = true) {
+  isMuted = Boolean(muted);
+  if (!isMuted && masterVolume === 0) {
+    masterVolume = 0.8;
+    volumeSliderEl.value = '80';
+    volumeSliderEl.style.setProperty('--vol-slider-pct', '80%');
+  }
+  updateMuteUI();
+  applyMasterGain();
+  if (shouldPersist) saveStateToStorage();
+}
+
+function setBigFlash(enabled, shouldPersist = true) {
+  bigFlashEnabled = Boolean(enabled);
+  bigFlashBtn.classList.toggle('is-active-chip', bigFlashEnabled);
+  bigFlashBtn.setAttribute('aria-pressed', String(bigFlashEnabled));
+  if (!bigFlashEnabled) {
+    stageFlashOverlayEl.classList.remove('flash-accent', 'flash-normal', 'flash-mute');
+  }
+  if (shouldPersist) saveStateToStorage();
+}
+
+soundButtons.forEach((btn) => {
+  btn.addEventListener('click', () => setSound(btn.dataset.sound));
+});
+
+volumeSliderEl.addEventListener('input', (event) => {
+  setMasterVolumePct(Number(event.target.value));
+});
+
+muteBtn.addEventListener('click', () => {
+  setMuted(!isMuted);
+});
+
+bigFlashBtn.addEventListener('click', () => {
+  setBigFlash(!bigFlashEnabled);
+});
+
 // --- Theme Switcher ---
 
 function setTheme(choice, shouldPersist = true) {
@@ -998,6 +1232,10 @@ function saveStateToStorage() {
       btOffsetMs: Math.round(visualOffsetSec * 1000),
       btKeepAlive: keepAliveEnabled,
       sheetCsvUrl,
+      sound: currentSound,
+      volumePct: Math.round(masterVolume * 100),
+      muted: isMuted,
+      bigFlash: bigFlashEnabled,
     },
     activeSetlistId,
     activeSongId,
@@ -1040,6 +1278,16 @@ function loadStateFromStorage() {
       btKeepAliveToggleEl.checked = keepAliveEnabled;
       if (typeof loaded.preferences.sheetCsvUrl === 'string') {
         sheetCsvUrl = loaded.preferences.sheetCsvUrl.trim();
+      }
+      if (loaded.preferences.sound) setSound(loaded.preferences.sound, false);
+      if (Number.isFinite(loaded.preferences.volumePct)) {
+        setMasterVolumePct(loaded.preferences.volumePct, false);
+      }
+      if (typeof loaded.preferences.muted === 'boolean') {
+        setMuted(loaded.preferences.muted, false);
+      }
+      if (typeof loaded.preferences.bigFlash === 'boolean') {
+        setBigFlash(loaded.preferences.bigFlash, false);
       }
     }
   } else {
@@ -1659,6 +1907,8 @@ updateSheetSyncUI();
 renderBeatPads();
 updateSliderFill();
 setVisualOffsetMs(Math.round(visualOffsetSec * 1000), false);
+volumeSliderEl.style.setProperty('--vol-slider-pct', `${Math.round(masterVolume * 100)}%`);
+updateMuteUI();
 
 // If a song was active before reload, restore its BPM, meter, accents, and subdivision
 const initialSetlist = getActiveSetlist();
