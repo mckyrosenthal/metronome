@@ -1,4 +1,4 @@
-const CACHE_NAME = 'stage-metronome-v8';
+const CACHE_NAME = 'stage-metronome-v9';
 const ASSETS_TO_CACHE = [
   './',
   './index.html',
@@ -28,10 +28,13 @@ self.addEventListener('activate', (event) => {
   self.clients.claim();
 });
 
-// Network-first with offline cache fallback:
-// Gets fresh updates automatically on Wi-Fi, and runs 100% offline at gigs with no signal.
+// Network-first with offline cache fallback for OUR OWN app files only.
+// Never intercept cross-origin requests (e.g., Google Sheets / Apps Script redirects).
 self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') return;
+
+  const url = new URL(event.request.url);
+  if (url.origin !== self.location.origin) return;
 
   event.respondWith(
     fetch(event.request, { cache: 'no-cache' })
