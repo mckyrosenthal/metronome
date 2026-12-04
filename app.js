@@ -807,8 +807,9 @@ function startMetronome() {
   requestWakeLock();
   updateMediaSession();
 
-  // Start Beat 1 50 ms in the future so the initial attack isn't clipped
-  nextNoteTime = audioCtx.currentTime + 0.05;
+  // Use a tight 10 ms startup buffer when AudioContext is already warm (30 ms on first cold start)
+  const startLeadSec = audioCtx.state === 'running' ? 0.01 : 0.03;
+  nextNoteTime = audioCtx.currentTime + startLeadSec;
   scheduler();
   animationFrameId = window.requestAnimationFrame(drawVisuals);
 
@@ -1170,7 +1171,8 @@ mobileTabButtons.forEach((btn) => {
 
 // --- Transport & Keyboard Shortcuts ---
 
-playStopBtn.addEventListener('click', () => {
+playStopBtn.addEventListener('pointerdown', (event) => {
+  event.preventDefault();
   if (isPlaying) {
     stopMetronome();
   } else {
