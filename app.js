@@ -144,6 +144,8 @@ const muteLabelEl = document.getElementById('mute-label');
 const volumeSliderEl = document.getElementById('volume-slider');
 const bigFlashBtn = document.getElementById('big-flash-btn');
 const stageFlashOverlayEl = document.getElementById('stage-flash-overlay');
+const stageModeBtn = document.getElementById('stage-mode-btn');
+let isStageMode = false;
 let beatPads = []; // Dynamically populated by renderBeatPads() whenever meter changes
 
 const btToggleBtn = document.getElementById('bt-toggle-btn');
@@ -988,6 +990,20 @@ bigFlashBtn.addEventListener('click', () => {
   setBigFlash(!bigFlashEnabled);
 });
 
+// --- Stripped-Down Stage Mode Toggle ---
+
+function setStageMode(enabled) {
+  isStageMode = Boolean(enabled);
+  document.body.dataset.stageMode = String(isStageMode);
+  stageModeBtn.classList.toggle('is-active', isStageMode);
+  stageModeBtn.setAttribute('aria-pressed', String(isStageMode));
+  stageModeBtn.textContent = isStageMode ? 'Exit Stage' : 'Stage Mode';
+}
+
+stageModeBtn.addEventListener('click', () => {
+  setStageMode(!isStageMode);
+});
+
 // --- Theme Switcher ---
 
 function setTheme(choice, shouldPersist = true) {
@@ -1031,9 +1047,13 @@ playStopBtn.addEventListener('click', () => {
   }
 });
 
-// Allow pressing Spacebar on a Mac keyboard to toggle Start / Stop during testing
+// Allow pressing Spacebar on a Mac keyboard to toggle Start / Stop, or Escape to exit Stage Mode
 window.addEventListener('keydown', (event) => {
   const tag = event.target.tagName;
+  if (event.key === 'Escape' && isStageMode && tag !== 'INPUT' && tag !== 'TEXTAREA') {
+    setStageMode(false);
+    return;
+  }
   if (event.code === 'Space' && tag !== 'INPUT' && tag !== 'TEXTAREA' && tag !== 'SELECT') {
     event.preventDefault();
     if (isPlaying) {

@@ -13,11 +13,16 @@
   <link rel="apple-touch-icon" href="icon.svg">
   <link rel="stylesheet" href="style.css">
 </head>
-<body data-theme="hardware" data-mobile-tab="metronome">
+<body data-theme="hardware" data-mobile-tab="metronome" data-stage-mode="false">
   <div id="stage-flash-overlay" class="stage-flash-overlay" aria-hidden="true"></div>
   <div class="app-shell">
     <header class="app-header">
-      <h1>Stage Metronome</h1>
+      <div class="header-top-row">
+        <h1>Stage Metronome</h1>
+        <button type="button" id="stage-mode-btn" class="stage-mode-btn" aria-pressed="false">
+          Stage Mode
+        </button>
+      </div>
       <div class="header-controls">
         <div class="theme-switcher" role="group" aria-label="Visual Style">
           <button type="button" class="theme-btn is-active" data-theme-choice="hardware">Hardware</button>

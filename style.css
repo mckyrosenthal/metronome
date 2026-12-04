@@ -190,6 +190,14 @@ body {
   display: flex;
   flex-direction: column;
   align-items: center;
+  gap: 10px;
+}
+
+.header-top-row {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
   gap: 12px;
 }
 
@@ -199,6 +207,30 @@ body {
   letter-spacing: 0.12em;
   text-transform: uppercase;
   color: var(--text-muted);
+}
+
+.stage-mode-btn {
+  background-color: var(--switcher-bg);
+  border: 1px solid var(--border-subtle);
+  border-radius: 999px;
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 0.8rem;
+  font-weight: 700;
+  padding: 6px 14px;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.stage-mode-btn:hover {
+  border-color: var(--slider-fill);
+}
+
+.stage-mode-btn.is-active {
+  background-color: var(--switcher-active-bg);
+  border-color: var(--switcher-active-bg);
+  color: var(--switcher-active-text);
 }
 
 .theme-switcher {
@@ -690,6 +722,158 @@ body[data-theme="hardware"] .stage-flash-overlay.flash-normal {
 .stage-flash-overlay.flash-mute {
   opacity: 1;
   box-shadow: inset 0 0 0 5px rgba(148, 163, 184, 0.35);
+}
+
+/* ==========================================================================
+   STAGE MODE (Stripped-Down High-Visibility Performance View)
+   ========================================================================== */
+body[data-stage-mode="true"] {
+  align-items: center;
+}
+
+body[data-stage-mode="true"] .app-shell {
+  max-width: 920px;
+  min-height: 100dvh;
+  justify-content: space-between;
+  gap: 18px;
+}
+
+body[data-stage-mode="true"] .header-controls,
+body[data-stage-mode="true"] .setlist-panel,
+body[data-stage-mode="true"] .beats-hint,
+body[data-stage-mode="true"] .bpm-hint,
+body[data-stage-mode="true"] .slider-wrapper,
+body[data-stage-mode="true"] .step-buttons,
+body[data-stage-mode="true"] .rhythm-controls,
+body[data-stage-mode="true"] .bluetooth-section,
+body[data-stage-mode="true"] .tap-btn {
+  display: none !important;
+}
+
+body[data-stage-mode="true"] .workspace-grid {
+  grid-template-columns: minmax(0, 1fr);
+  flex: 1;
+  align-items: center;
+}
+
+body[data-stage-mode="true"] .metronome-column {
+  display: flex !important;
+  flex-direction: column;
+  justify-content: center;
+  gap: 24px;
+}
+
+body[data-stage-mode="true"] .now-playing-bar {
+  padding: 14px 16px;
+}
+
+body[data-stage-mode="true"] .nav-song-btn {
+  width: 60px;
+  height: 60px;
+  font-size: 1.35rem;
+}
+
+body[data-stage-mode="true"] .now-playing-title {
+  font-size: 1.55rem;
+}
+
+body[data-stage-mode="true"] .now-playing-index {
+  font-size: 1rem;
+}
+
+body[data-stage-mode="true"] .now-playing-notes {
+  font-size: 1.02rem;
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+}
+
+body[data-stage-mode="true"] .beat-pad {
+  max-width: 152px;
+  min-height: 120px;
+}
+
+body[data-stage-mode="true"] .beat-number {
+  font-size: 2.6rem !important;
+}
+
+body[data-stage-mode="true"] .tempo-section {
+  background: transparent;
+  border: none;
+  box-shadow: none;
+  padding: 4px 0;
+}
+
+body[data-stage-mode="true"] .bpm-input {
+  font-size: 6.8rem;
+}
+
+body[data-stage-mode="true"] .bpm-unit {
+  font-size: 1.8rem;
+}
+
+body[data-stage-mode="true"] .play-stop-btn {
+  min-height: 92px;
+  font-size: 1.95rem;
+}
+
+body[data-stage-mode="true"] .stage-bar {
+  justify-content: center;
+  padding: 10px 14px;
+}
+
+/* Stage Mode Landscape Optimization (iPad Air & iPhone Landscape) */
+@media (orientation: landscape) and (min-width: 700px) {
+  body[data-stage-mode="true"] .app-shell {
+    max-width: 1040px;
+    padding: calc(14px + env(safe-area-inset-top)) 28px calc(18px + env(safe-area-inset-bottom));
+    gap: 12px;
+  }
+
+  body[data-stage-mode="true"] .metronome-column {
+    display: grid !important;
+    grid-template-columns: 1fr 1.1fr;
+    grid-template-areas:
+      "nowplaying nowplaying"
+      "beats beats"
+      "tempo transport"
+      "stagebar stagebar";
+    align-items: center;
+    gap: 18px 28px;
+  }
+
+  body[data-stage-mode="true"] .now-playing-bar {
+    grid-area: nowplaying;
+  }
+
+  body[data-stage-mode="true"] .beats-section {
+    grid-area: beats;
+  }
+
+  body[data-stage-mode="true"] .tempo-section {
+    grid-area: tempo;
+  }
+
+  body[data-stage-mode="true"] .transport-section {
+    grid-area: transport;
+  }
+
+  body[data-stage-mode="true"] .stage-bar {
+    grid-area: stagebar;
+  }
+
+  body[data-stage-mode="true"] .beat-pad {
+    max-width: 164px;
+    min-height: 132px;
+  }
+
+  body[data-stage-mode="true"] .bpm-input {
+    font-size: 6.2rem;
+  }
+
+  body[data-stage-mode="true"] .play-stop-btn {
+    min-height: 104px;
+  }
 }
 
 /* --- Collapsible Bluetooth Sync Drawer --- */
