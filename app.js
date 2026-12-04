@@ -5,8 +5,10 @@ const MAX_BPM = 300;
 // Lookahead scheduler parameters:
 // JavaScript wakes up every 25 ms to check if any beats occur within the next 100 ms (0.1 s),
 // handing exact sample timestamps to the Web Audio hardware clock.
+// When the screen is locked/hidden, widen lookahead to 2.5 s to survive iOS timer throttling.
 const LOOKAHEAD_MS = 25.0;
 const SCHEDULE_AHEAD_SEC = 0.1;
+const BACKGROUND_SCHEDULE_AHEAD_SEC = 2.5;
 
 // Tap Tempo configuration: average up to the last 4 intervals (5 taps); reset if paused > 2 seconds
 const TAP_MAX_HISTORY = 5;
@@ -83,6 +85,9 @@ let currentBeat = 0; // 0-indexed main beat counter (0..beatsPerBar-1)
 let currentSubStep = 0; // 0 = main beat; 1..stepsPerBeat-1 = subdivision tick
 
 let audioCtx = null;
+let masterGainNode = null;
+let transportGainNode = null; // Fresh per play session so STOP silences any pre-buffered background clicks instantly
+let bgAudioEl = null; // Silent looping HTML5 <audio> element to keep iOS audio session active on Lock Screen
 let nextNoteTime = 0.0; // Timestamp (in AudioContext seconds) of the next scheduled click
 let schedulerTimerId = null;
 
@@ -188,6 +193,9 @@ function ensureAudioContext() {
   if (!audioCtx) {
     const AudioContextClass = window.AudioContext || window.webkitAudioContext;
     audioCtx = new AudioContextClass();
+    masterGainNode = audioCtx.createGain();
+    masterGainNode.gain.setValueAtTime(1.0, audioCtx.currentTime);
+    masterGainNode.connect(audioCtx.destination);
   }
 
   // On iOS 17+, setting audioSession to 'playback' allows sound even if the hardware Silent switch is on.
@@ -205,10 +213,95 @@ function ensureAudioContext() {
 }
 
 /**
+ * Generates a 1-second silent 8 kHz 8-bit mono PCM WAV in memory as a Blob URL.
+ * Playing this silently in an <audio> element signals iOS that the page is an active media player.
+ */
+function createSilentWavUrl() {
+  const sampleRate = 8000;
+  const numSamples = sampleRate; // 1 second
+  const buffer = new ArrayBuffer(44 + numSamples);
+  const view = new DataView(buffer);
+
+  const writeStr = (offset, str) => {
+    for (let i = 0; i < str.length; i += 1) {
+      view.setUint8(offset + i, str.charCodeAt(i));
+    }
+  };
+
+  writeStr(0, 'RIFF');
+  view.setUint32(4, 36 + numSamples, true);
+  writeStr(8, 'WAVE');
+  writeStr(12, 'fmt ');
+  view.setUint32(16, 16, true); // PCM chunk size
+  view.setUint16(20, 1, true); // PCM format
+  view.setUint16(22, 1, true); // Mono
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate, true); // Byte rate
+  view.setUint16(32, 1, true); // Block align
+  view.setUint16(34, 8, true); // 8-bit unsigned
+  writeStr(36, 'data');
+  view.setUint32(40, numSamples, true);
+
+  // 128 is exact digital silence (zero crossing) in 8-bit unsigned PCM
+  const samples = new Uint8Array(buffer, 44);
+  samples.fill(128);
+
+  return URL.createObjectURL(new Blob([buffer], { type: 'audio/wav' }));
+}
+
+function startBackgroundAudioSession() {
+  if (!bgAudioEl) {
+    bgAudioEl = new Audio(createSilentWavUrl());
+    bgAudioEl.loop = true;
+    bgAudioEl.playsInline = true;
+    bgAudioEl.setAttribute('playsinline', '');
+  }
+  const playPromise = bgAudioEl.play();
+  if (playPromise && typeof playPromise.catch === 'function') {
+    playPromise.catch(() => {
+      // Safely ignore if browser blocks background <audio> playback
+    });
+  }
+}
+
+function stopBackgroundAudioSession() {
+  if (!bgAudioEl) return;
+  try {
+    bgAudioEl.pause();
+  } catch (err) {
+    // Ignore pause errors
+  }
+}
+
+function updateMediaSession() {
+  if (!('mediaSession' in navigator)) return;
+
+  const activeSetlist = getActiveSetlist();
+  const activeSong = activeSetlist && activeSetlist.songs.find((s) => s.id === activeSongId);
+  const title = activeSong ? activeSong.title : 'Stage Metronome';
+
+  try {
+    if ('MediaMetadata' in window) {
+      navigator.mediaSession.metadata = new MediaMetadata({
+        title,
+        artist: `${bpm} BPM • ${currentMeter}`,
+        album: activeSetlist ? activeSetlist.name : 'Stage Metronome',
+      });
+    }
+    navigator.mediaSession.playbackState = isPlaying ? 'playing' : 'paused';
+    navigator.mediaSession.setActionHandler('play', () => startMetronome());
+    navigator.mediaSession.setActionHandler('pause', () => stopMetronome());
+    navigator.mediaSession.setActionHandler('stop', () => stopMetronome());
+  } catch (err) {
+    // Safely ignore on browsers with partial MediaSession support
+  }
+}
+
+/**
  * Schedules a single percussive click at hardware timestamp `time` using the given sound `profile`.
  */
 function scheduleClick(time, profile) {
-  if (!profile) return; // Muted beat: skip audio generation
+  if (!profile || !transportGainNode) return; // Muted beat or stopped transport
 
   const osc = audioCtx.createOscillator();
   const gainNode = audioCtx.createGain();
@@ -221,7 +314,7 @@ function scheduleClick(time, profile) {
   gainNode.gain.exponentialRampToValueAtTime(profile.decayFloor, time + profile.decaySec);
 
   osc.connect(gainNode);
-  gainNode.connect(audioCtx.destination);
+  gainNode.connect(transportGainNode);
 
   osc.start(time);
   osc.stop(time + profile.stopSec);
@@ -243,10 +336,22 @@ function advanceNote() {
 }
 
 /**
- * Lookahead loop: runs every 25 ms and queues any clicks falling within the next 100 ms window.
+ * Queues any clicks falling within the active lookahead window (0.1 s foreground, 2.5 s when screen is locked).
  */
-function scheduler() {
-  while (nextNoteTime < audioCtx.currentTime + SCHEDULE_AHEAD_SEC) {
+function schedulePendingBeats() {
+  if (!isPlaying || !audioCtx) return;
+
+  const aheadSec =
+    document.visibilityState === 'hidden'
+      ? BACKGROUND_SCHEDULE_AHEAD_SEC
+      : SCHEDULE_AHEAD_SEC;
+
+  // If the OS paused JS longer than the buffer, catch up cleanly instead of bursting old beats
+  if (nextNoteTime < audioCtx.currentTime - 0.1) {
+    nextNoteTime = audioCtx.currentTime + 0.05;
+  }
+
+  while (nextNoteTime < audioCtx.currentTime + aheadSec) {
     if (currentSubStep === 0) {
       const stateName = beatStates[currentBeat];
       const profile = CLICK_PROFILES[stateName];
@@ -264,8 +369,8 @@ function scheduler() {
         beatIndex: currentBeat,
         time: nextNoteTime,
       });
-      if (visualBeatQueue.length > 32) {
-        visualBeatQueue.shift(); // Cap queue size if browser tab is left in the background
+      if (visualBeatQueue.length > 64) {
+        visualBeatQueue.shift(); // Cap queue size while screen is off
       }
     } else {
       const subConfig = SUBDIVISIONS[currentSubdivision];
@@ -276,7 +381,16 @@ function scheduler() {
 
     advanceNote();
   }
-  schedulerTimerId = window.setTimeout(scheduler, LOOKAHEAD_MS);
+}
+
+/**
+ * Lookahead loop: runs every 25 ms in foreground (or ~1000 ms when iOS throttles background tabs).
+ */
+function scheduler() {
+  schedulePendingBeats();
+  if (isPlaying) {
+    schedulerTimerId = window.setTimeout(scheduler, LOOKAHEAD_MS);
+  }
 }
 
 // --- Visual Display Sync Loop ---
@@ -377,10 +491,21 @@ async function releaseWakeLock() {
   wakeLockSentinel = null;
 }
 
-// Re-acquire Wake Lock automatically if returning to the app while the metronome is playing
+// Handle screen lock / unlock cleanly while playing
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible' && isPlaying) {
+  if (!isPlaying) return;
+
+  if (document.visibilityState === 'hidden') {
+    // Immediately top up the 2.5 s background buffer before iOS throttles JS timers
+    schedulePendingBeats();
+    if (audioCtx && audioCtx.state === 'suspended') {
+      audioCtx.resume();
+    }
+  } else if (document.visibilityState === 'visible') {
     requestWakeLock();
+    if (audioCtx && audioCtx.state === 'suspended') {
+      audioCtx.resume();
+    }
   }
 });
 
@@ -396,8 +521,15 @@ function startMetronome() {
   visualBeatQueue.length = 0;
   recentScheduledBeatTimes.length = 0;
 
+  // Fresh transport gain node per run so STOP instantly mutes any pre-buffered clicks
+  transportGainNode = audioCtx.createGain();
+  transportGainNode.gain.setValueAtTime(1.0, audioCtx.currentTime);
+  transportGainNode.connect(masterGainNode);
+
+  startBackgroundAudioSession();
   startKeepAlive();
   requestWakeLock();
+  updateMediaSession();
 
   // Start Beat 1 50 ms in the future so the initial attack isn't clipped
   nextNoteTime = audioCtx.currentTime + 0.05;
@@ -422,9 +554,22 @@ function stopMetronome() {
     animationFrameId = null;
   }
 
+  // Disconnect transport gain immediately so any pre-scheduled background clicks go silent right away
+  if (transportGainNode) {
+    try {
+      transportGainNode.gain.setValueAtTime(0, audioCtx.currentTime);
+      transportGainNode.disconnect();
+    } catch (err) {
+      // Ignore if already disconnected
+    }
+    transportGainNode = null;
+  }
+
+  stopBackgroundAudioSession();
   stopKeepAlive();
   releaseWakeLock();
   cancelBtCalibration();
+  updateMediaSession();
 
   visualBeatQueue.length = 0;
   recentScheduledBeatTimes.length = 0;
