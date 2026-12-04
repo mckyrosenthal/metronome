@@ -1564,6 +1564,7 @@ body[data-stage-mode="true"] .stage-bar {
 
 .sheet-url-row {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
 }
 
@@ -1572,10 +1573,18 @@ body[data-stage-mode="true"] .stage-bar {
 }
 
 .sheet-url-input {
-  flex: 1;
+  flex: 1 1 180px;
   min-width: 0;
   font-size: 0.84rem;
   padding: 8px 10px;
+}
+
+.sheet-pin-input {
+  flex: 0 0 74px;
+  min-width: 0;
+  font-size: 0.84rem;
+  padding: 8px 8px;
+  text-align: center;
 }
 
 .sheet-save-btn {

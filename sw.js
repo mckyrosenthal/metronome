@@ -1,4 +1,4 @@
-const CACHE_NAME = 'stage-metronome-v7';
+const CACHE_NAME = 'stage-metronome-v8';
 const ASSETS_TO_CACHE = [
   './',
   './index.html',

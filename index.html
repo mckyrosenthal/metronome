@@ -339,7 +339,15 @@
                 type="url"
                 id="sheet-url-input"
                 class="text-input sheet-url-input"
-                placeholder="Paste Published Google Sheet CSV link"
+                placeholder="Apps Script Web App URL (or Published CSV)"
+              >
+              <input
+                type="password"
+                id="sheet-pin-input"
+                class="text-input sheet-pin-input"
+                placeholder="PIN"
+                maxlength="24"
+                aria-label="Sync PIN (for 2-way Apps Script)"
               >
               <button type="button" id="sheet-save-sync-btn" class="primary-small-btn sheet-save-btn">
                 Save &amp; Sync

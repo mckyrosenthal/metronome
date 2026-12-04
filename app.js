@@ -98,6 +98,7 @@ let limiterNode = null; // Fast DynamicsCompressorNode for loud, punchy, clip-fr
 let transportGainNode = null; // Fresh per play session so STOP silences any pre-buffered background clicks instantly
 let noiseBuffer = null; // Reusable white-noise buffer for acoustic percussive transients
 let bgAudioEl = null; // Silent looping HTML5 <audio> element to keep iOS audio session active on Lock Screen
+let audioNeedsRebuild = false; // Flagged when headphones connect/disconnect so AudioContext rebuilds cleanly
 let nextNoteTime = 0.0; // Timestamp (in AudioContext seconds) of the next scheduled click
 let schedulerTimerId = null;
 
@@ -201,6 +202,7 @@ const backupStatusEl = document.getElementById('backup-status');
 const sheetUrlToggleBtn = document.getElementById('sheet-url-toggle-btn');
 const sheetUrlRowEl = document.getElementById('sheet-url-row');
 const sheetUrlInputEl = document.getElementById('sheet-url-input');
+const sheetPinInputEl = document.getElementById('sheet-pin-input');
 const sheetSaveSyncBtn = document.getElementById('sheet-save-sync-btn');
 const sheetSyncBtn = document.getElementById('sheet-sync-btn');
 
@@ -211,17 +213,62 @@ let activeSongId = null;
 let editingSongId = null;
 let currentTheme = 'hardware';
 let sheetCsvUrl = '';
+let sheetSyncPin = '';
 
 // --- Audio Engine ---
 
 /**
- * Initializes or wakes up the browser's AudioContext.
+ * Cleanly tears down a wedged/interrupted AudioContext (e.g., after Bluetooth/wired headphone route change).
+ */
+function teardownAudioContext() {
+  stopKeepAlive();
+  if (transportGainNode) {
+    try {
+      transportGainNode.disconnect();
+    } catch (err) {
+      // Ignore disconnect errors
+    }
+    transportGainNode = null;
+  }
+  if (audioCtx) {
+    try {
+      audioCtx.close();
+    } catch (err) {
+      // Ignore close errors
+    }
+  }
+  audioCtx = null;
+  masterGainNode = null;
+  limiterNode = null;
+  noiseBuffer = null;
+  audioNeedsRebuild = false;
+}
+
+/**
+ * Initializes, wakes up, or rebuilds the browser's AudioContext.
  * Must be called inside a user gesture (tap or click) so Safari unlocks audio playback.
  */
 function ensureAudioContext() {
+  if (
+    audioCtx &&
+    (audioNeedsRebuild || audioCtx.state === 'closed' || audioCtx.state === 'interrupted')
+  ) {
+    teardownAudioContext();
+  }
+
   if (!audioCtx) {
     const AudioContextClass = window.AudioContext || window.webkitAudioContext;
     audioCtx = new AudioContextClass();
+
+    // Recover automatically if iOS interrupts or suspends audio during a headphone route change
+    audioCtx.addEventListener('statechange', () => {
+      if (!audioCtx) return;
+      if (isPlaying && (audioCtx.state === 'interrupted' || audioCtx.state === 'suspended')) {
+        audioCtx.resume().catch(() => {
+          audioNeedsRebuild = true;
+        });
+      }
+    });
 
     // Fast studio limiter so hotter click drive sounds loud & punchy without harsh clipping
     limiterNode = audioCtx.createDynamicsCompressor();
@@ -247,9 +294,33 @@ function ensureAudioContext() {
     }
   }
 
-  if (audioCtx.state === 'suspended') {
-    audioCtx.resume();
+  if (audioCtx.state === 'suspended' || audioCtx.state === 'interrupted') {
+    audioCtx.resume().catch(() => {
+      audioNeedsRebuild = true;
+    });
   }
+}
+
+// Listen for wired/Bluetooth headphone connect or disconnect to prevent wedged AudioContext
+if (navigator.mediaDevices && typeof navigator.mediaDevices.addEventListener === 'function') {
+  navigator.mediaDevices.addEventListener('devicechange', () => {
+    if (!audioCtx) return;
+
+    if (!isPlaying) {
+      audioNeedsRebuild = true;
+      return;
+    }
+
+    // While playing: try resuming first; if still wedged after 200 ms, seamlessly rebuild & restart
+    audioCtx.resume().catch(() => {});
+    window.setTimeout(() => {
+      if (isPlaying && (!audioCtx || audioCtx.state !== 'running')) {
+        stopMetronome();
+        audioNeedsRebuild = true;
+        startMetronome();
+      }
+    }, 200);
+  });
 }
 
 function applyMasterGain() {
@@ -1309,6 +1380,7 @@ function saveStateToStorage() {
       btOffsetMs: Math.round(visualOffsetSec * 1000),
       btKeepAlive: keepAliveEnabled,
       sheetCsvUrl,
+      sheetSyncPin,
       sound: currentSound,
       volumePct: Math.round(masterVolume * 100),
       muted: isMuted,
@@ -1355,6 +1427,9 @@ function loadStateFromStorage() {
       btKeepAliveToggleEl.checked = keepAliveEnabled;
       if (typeof loaded.preferences.sheetCsvUrl === 'string') {
         sheetCsvUrl = loaded.preferences.sheetCsvUrl.trim();
+      }
+      if (typeof loaded.preferences.sheetSyncPin === 'string') {
+        sheetSyncPin = loaded.preferences.sheetSyncPin.trim();
       }
       if (loaded.preferences.sound) setSound(loaded.preferences.sound, false);
       if (Number.isFinite(loaded.preferences.volumePct)) {
@@ -1635,7 +1710,8 @@ updateActiveSongBtn.addEventListener('click', () => {
   song.beatStates = [...beatStates];
   saveStateToStorage();
   renderAllSetlistUI();
-  setBackupStatus(`Updated "${song.title}" with current tempo & accents.`);
+  setBackupStatus(`Updated "${song.title}" locally.`);
+  pushSongToGoogleSheet(setlist.name, song, song.title);
 });
 
 songFormCancelBtn.addEventListener('click', closeSongForm);
@@ -1649,11 +1725,16 @@ songFormEl.addEventListener('submit', (event) => {
   const notes = songNotesInputEl.value.trim();
   if (!title) return;
 
+  let savedSong = null;
+  let previousTitle = title;
+
   if (editingSongId) {
     const existing = setlist.songs.find((s) => s.id === editingSongId);
     if (existing) {
+      previousTitle = existing.title;
       existing.title = title;
       existing.notes = notes;
+      savedSong = existing;
     }
   } else {
     const newSong = sanitizeSong({
@@ -1667,11 +1748,15 @@ songFormEl.addEventListener('submit', (event) => {
     });
     setlist.songs.push(newSong);
     activeSongId = newSong.id;
+    savedSong = newSong;
   }
 
   closeSongForm();
   saveStateToStorage();
   renderAllSetlistUI();
+  if (savedSong) {
+    pushSongToGoogleSheet(setlist.name, savedSong, previousTitle);
+  }
 });
 
 // --- JSON & CSV Export / Import ---
@@ -1901,7 +1986,11 @@ function importCsvBackup(text, filename, replaceMatchingSetlists = false) {
   return { totalSongs, listCount: grouped.size };
 }
 
-// --- Google Sheet Live Sync (Published CSV URL) ---
+// --- Google Sheet Live Sync (2-Way Apps Script JSON or Read-Only Published CSV) ---
+
+function isAppsScriptUrl(url) {
+  return typeof url === 'string' && url.includes('script.google.com');
+}
 
 function updateSheetSyncUI() {
   const hasUrl = Boolean(sheetCsvUrl);
@@ -1909,17 +1998,110 @@ function updateSheetSyncUI() {
   sheetUrlToggleBtn.textContent = hasUrl ? 'Edit URL' : 'Set URL';
   if (hasUrl) {
     sheetUrlInputEl.value = sheetCsvUrl;
+    sheetPinInputEl.value = sheetSyncPin;
+    sheetSyncBtn.textContent = isAppsScriptUrl(sheetCsvUrl)
+      ? '\u21BB Sync Google Sheet (2-Way)'
+      : '\u21BB Sync from Google Sheet';
+  }
+}
+
+function applySyncedSongRows(rows, fallbackSetlistName) {
+  const activeSetlist = getActiveSetlist();
+  const activeSongObj = activeSetlist && activeSetlist.songs.find((s) => s.id === activeSongId);
+  const previousActiveTitle = activeSongObj ? activeSongObj.title.toLowerCase() : null;
+
+  const grouped = new Map();
+  rows.forEach((raw) => {
+    const listName = String(raw.setlist || '').trim() || fallbackSetlistName;
+    if (!grouped.has(listName)) grouped.set(listName, []);
+    const rawAccents = typeof raw.accents === 'string' && raw.accents.trim()
+      ? raw.accents.split('|').map((s) => s.trim().toLowerCase())
+      : Array.isArray(raw.beatStates)
+      ? raw.beatStates
+      : null;
+
+    grouped.get(listName).push(
+      sanitizeSong({
+        title: raw.title,
+        bpm: raw.bpm,
+        meter: raw.meter || '4/4',
+        subdivision: raw.subdivision || 'off',
+        beatStates: rawAccents,
+        notes: raw.notes || '',
+      })
+    );
+  });
+
+  let totalSongs = 0;
+  let lastTouchedId = activeSetlistId;
+
+  grouped.forEach((songs, name) => {
+    totalSongs += songs.length;
+    const existing = setlists.find((s) => s.name.toLowerCase() === name.toLowerCase());
+    if (existing) {
+      existing.songs = songs;
+      lastTouchedId = existing.id;
+    } else {
+      const created = { id: generateId('set'), name, songs };
+      setlists.push(created);
+      lastTouchedId = created.id;
+    }
+  });
+
+  activeSetlistId = lastTouchedId;
+  const refreshedList = getActiveSetlist();
+  const matchedSong =
+    previousActiveTitle && refreshedList
+      ? refreshedList.songs.find((s) => s.title.toLowerCase() === previousActiveTitle)
+      : null;
+  activeSongId = matchedSong ? matchedSong.id : null;
+
+  saveStateToStorage();
+  renderAllSetlistUI();
+  return { totalSongs, listCount: grouped.size };
+}
+
+async function pushSongToGoogleSheet(setlistName, song, matchTitle) {
+  if (!isAppsScriptUrl(sheetCsvUrl)) return;
+
+  try {
+    const response = await fetch(sheetCsvUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({
+        pin: sheetSyncPin,
+        action: 'upsert_song',
+        setlist: setlistName,
+        matchTitle: matchTitle || song.title,
+        song: {
+          title: song.title,
+          bpm: song.bpm,
+          meter: song.meter,
+          subdivision: song.subdivision,
+          beatStates: song.beatStates,
+          notes: song.notes,
+        },
+      }),
+    });
+
+    const data = await response.json();
+    if (!data || !data.ok) {
+      throw new Error((data && data.error) || 'Sheet write rejected.');
+    }
+    setBackupStatus(`Saved & synced "${song.title}" to Google Sheet!`);
+  } catch (err) {
+    setBackupStatus(`Saved locally (Sheet sync offline/failed: ${err.message})`);
   }
 }
 
 async function syncFromGoogleSheet() {
   if (!sheetCsvUrl) {
-    setBackupStatus('Paste a Published Google Sheet CSV URL first.');
+    setBackupStatus('Paste your Apps Script Web App URL (or Published CSV URL) first.');
     return;
   }
 
   if (sheetCsvUrl.includes('/edit') && !sheetCsvUrl.includes('output=csv')) {
-    setBackupStatus('Use File → Share → Publish to web → CSV in Google Sheets for the CSV link.');
+    setBackupStatus('Paste your Apps Script /exec URL or File → Share → Publish to web → CSV link.');
     return;
   }
 
@@ -1929,19 +2111,38 @@ async function syncFromGoogleSheet() {
 
   try {
     const sep = sheetCsvUrl.includes('?') ? '&' : '?';
-    const response = await fetch(`${sheetCsvUrl}${sep}_t=${Date.now()}`, { cache: 'no-store' });
-    if (!response.ok) {
-      throw new Error(`HTTP ${response.status} — check that the sheet is published as CSV.`);
+
+    if (isAppsScriptUrl(sheetCsvUrl)) {
+      const pinParam = sheetSyncPin ? `pin=${encodeURIComponent(sheetSyncPin)}&` : '';
+      const response = await fetch(`${sheetCsvUrl}${sep}${pinParam}_t=${Date.now()}`, {
+        cache: 'no-store',
+      });
+      if (!response.ok) {
+        throw new Error(`HTTP ${response.status} — verify Apps Script Web App deployment.`);
+      }
+      const data = await response.json();
+      if (!data || !data.ok) {
+        throw new Error((data && data.error) || 'Invalid response from Apps Script.');
+      }
+      const { totalSongs, listCount } = applySyncedSongRows(data.rows || [], 'Google Sheet Setlist');
+      const timeStr = new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+      setBackupStatus(`2-Way synced ${totalSongs} song(s) across ${listCount} setlist(s) at ${timeStr}.`);
+    } else {
+      const response = await fetch(`${sheetCsvUrl}${sep}_t=${Date.now()}`, { cache: 'no-store' });
+      if (!response.ok) {
+        throw new Error(`HTTP ${response.status} — check that the sheet is published as CSV.`);
+      }
+
+      const csvText = await response.text();
+      if (csvText.trim().startsWith('<!DOCTYPE') || csvText.trim().startsWith('<html')) {
+        throw new Error('Link returned a webpage instead of CSV. Pick "Comma-separated values (.csv)" when publishing.');
+      }
+
+      const { totalSongs, listCount } = importCsvBackup(csvText, 'Google Sheet Setlist', true);
+      const timeStr = new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+      setBackupStatus(`Synced ${totalSongs} song(s) across ${listCount} setlist(s) at ${timeStr}.`);
     }
 
-    const csvText = await response.text();
-    if (csvText.trim().startsWith('<!DOCTYPE') || csvText.trim().startsWith('<html')) {
-      throw new Error('Link returned a webpage instead of CSV. Pick "Comma-separated values (.csv)" when publishing.');
-    }
-
-    const { totalSongs, listCount } = importCsvBackup(csvText, 'Google Sheet Setlist', true);
-    const timeStr = new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
-    setBackupStatus(`Synced ${totalSongs} song(s) across ${listCount} setlist(s) at ${timeStr}.`);
     sheetUrlRowEl.hidden = true;
     updateSheetSyncUI();
   } catch (err) {
@@ -1956,12 +2157,14 @@ sheetUrlToggleBtn.addEventListener('click', () => {
   sheetUrlRowEl.hidden = !sheetUrlRowEl.hidden;
   if (!sheetUrlRowEl.hidden) {
     sheetUrlInputEl.value = sheetCsvUrl;
+    sheetPinInputEl.value = sheetSyncPin;
     sheetUrlInputEl.focus();
   }
 });
 
 sheetSaveSyncBtn.addEventListener('click', () => {
   const cleaned = sheetUrlInputEl.value.trim();
+  sheetSyncPin = sheetPinInputEl.value.trim();
   if (!cleaned) {
     sheetCsvUrl = '';
     saveStateToStorage();
